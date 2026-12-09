@@ -15,6 +15,7 @@ import { createRuntimeHealth } from './lib/runtime-health.mjs';
 import { sendError } from './lib/error-response.mjs';
 import { webGameForSlug } from './content/web-games.mjs';
 import { createPublicRepositoryFilter } from './lib/public-repository-links.mjs';
+import { createInsightsReader } from './lib/insights-store.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const runtimeHealth = await createRuntimeHealth(root, 'portfolio');
@@ -24,6 +25,8 @@ try { authenticate = await loadAuth(resolve(process.env.AUTH_FILE || resolve(roo
 catch (error) { console.error(error.message); process.exit(1); }
 const store = createPortfolioStore(resolve(process.env.PORTFOLIO_DATA_DIR || resolve(root, 'data/portfolio')));
 const publicLinks = createPublicRepositoryFilter();
+// Read-only view of the insight board; the chat server is the only writer.
+const insights = createInsightsReader(resolve(process.env.INSIGHTS_DB || resolve(root, 'data/insights/insights.sqlite')));
 const publicData = () => publicLinks({ profile: store.profile(), projects: store.projects().filter(p => p.published) });
 const push = await createPushService({ ...pushPaths(root), isAccountActive: id => authenticate.accounts.isActive(id) });
 const json = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
@@ -36,6 +39,7 @@ const files = new Map([
   ['/site/assets/starlight-glass-star.png', ['assets/starlight-glass-star.png', 'image/png']],
   ['/site/admin.js', ['admin.js', 'text/javascript']], ['/admin/', ['admin.html', 'text/html']],
   ['/portfolio/', ['index.html', 'text/html']], ['/resume/', ['resume.html', 'text/html']], ['/site/resume.js', ['resume.js', 'text/javascript']], ['/site/editorial.css', ['editorial.css', 'text/css']],
+  ['/insights/', ['insights.html', 'text/html']], ['/site/insights.js', ['insights.js', 'text/javascript']], ['/site/insights.css', ['insights.css', 'text/css']],
   ['/accounts/', ['../accounts/index.html', 'text/html']], ['/accounts/app.js', ['../accounts/app.js', 'text/javascript']], ['/accounts/styles.css', ['../accounts/styles.css', 'text/css']],
   ['/admin/system/', ['../updates/index.html', 'text/html']], ['/admin/system/app.js', ['../updates/app.js', 'text/javascript']], ['/admin/system/styles.css', ['../updates/styles.css', 'text/css']], ['/admin/system/guide.html', ['../../docs/updates/guide.html', 'text/html']]
 ]);
@@ -67,8 +71,9 @@ const server = createServer(async (req, res) => {
     if (await servePwaAsset(req, res, root)) return;
     const path = new URL(req.url, 'http://localhost').pathname, method = req.method;
     const read = ['GET', 'HEAD'].includes(method);
-    if (read && ['/portfolio', '/resume'].includes(path)) { res.writeHead(302, { Location: `${path}/` }); return res.end(); }
-    if (read && ['/shared/shell.css', '/shared/shell.js'].includes(path)) {
+    if (path.startsWith('/insights') || path.startsWith('/api/portfolio/insights')) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (read && ['/portfolio', '/resume', '/insights'].includes(path)) { res.writeHead(302, { Location: `${path}/` }); return res.end(); }
+    if (read && ['/shared/shell.css', '/shared/shell.js', '/shared/insight-blocks.js'].includes(path)) {
       const content = await readFile(resolve(root, 'public', path.slice(1)));
       res.writeHead(200, { 'Content-Type': path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8' }); return res.end(method === 'HEAD' ? undefined : content);
     }
@@ -76,7 +81,17 @@ const server = createServer(async (req, res) => {
       if (method === 'HEAD') { res.writeHead(200); return res.end(); }
       return json(res, 200, await publicData());
     }
-    if (path === '/robots.txt' && read) { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end(method === 'HEAD' ? undefined : 'User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /chat\nDisallow: /study\n'); }
+    // Public insight board: answered before privateRoute so /api/portfolio/ authentication does not apply (members-only posts check the account here).
+    if (path.startsWith('/api/portfolio/insights/public') && read) {
+      const user = await authenticate(req, res, { optional: true }), includeMembers = Boolean(user && user.enabled !== false);
+      if (path === '/api/portfolio/insights/public') { const query = new URL(req.url, 'http://localhost').searchParams; return json(res, 200, insights.listPublic({ tag: query.get('tag'), cursor: query.get('cursor'), includeMembers })); }
+      const one = /^\/api\/portfolio\/insights\/public\/([a-f0-9-]{36})$/.exec(path);
+      const found = one && insights.getPublic(one[1], { includeMembers });
+      assert(found, '공개된 글을 찾을 수 없어요.', 404);
+      assert(!found.restricted, '로그인한 계정에게만 공개된 글이에요.', 401);
+      return json(res, 200, { post: found });
+    }
+    if (path === '/robots.txt' && read) { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end(method === 'HEAD' ? undefined : 'User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /chat\nDisallow: /insights\nDisallow: /study\n'); }
     if (path.startsWith('/media/') && read) {
       const image = store.image(path); assert(image, '이미지를 찾을 수 없습니다.', 404);
       if (!store.publicImage(path)) {
@@ -95,6 +110,7 @@ const server = createServer(async (req, res) => {
       res.setHeader('Permissions-Policy', 'fullscreen=(self "https://jinuk-e.github.io"), autoplay=(self "https://jinuk-e.github.io"), camera=(), microphone=(), geolocation=(), payment=()');
       asset = ['play.html', 'text/html'];
     }
+    if (/^\/insights\/[a-f0-9-]{36}\/?$/.test(path) && read) asset = files.get('/insights/');
     if (/^\/projects\/[a-f0-9-]{36}$/.test(path) && read) {
       assert(store.project(path.split('/').pop())?.published, '공개된 프로젝트를 찾을 수 없습니다.', 404);
       asset = files.get('/');
@@ -183,5 +199,5 @@ server.requestTimeout = 60000; server.headersTimeout = 10000;
 const host = process.env.PORTFOLIO_HOST || '127.0.0.1', port = Number(process.env.PORTFOLIO_PORT || 3212);
 server.listen(port, host, () => console.log(`Starlight Portfolio is running at http://${host}:${server.address().port}`));
 let closing = false;
-function shutdown() { if (closing) return; closing = true; server.close(() => { push.close(); store.db.close(); authenticate.accounts.close(); process.exit(0); }); server.closeIdleConnections(); setTimeout(() => server.closeAllConnections(), 5000).unref(); }
+function shutdown() { if (closing) return; closing = true; server.close(() => { push.close(); insights.close(); store.db.close(); authenticate.accounts.close(); process.exit(0); }); server.closeIdleConnections(); setTimeout(() => server.closeAllConnections(), 5000).unref(); }
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);

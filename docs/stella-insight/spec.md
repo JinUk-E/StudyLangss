@@ -35,7 +35,7 @@
 
 | 출처 | 규칙 |
 |---|---|
-| 스텔라 웹 대화 | 소유자만. 정규식 `^인사이트\s+(.{2,200})$`로 **모델을 부르기 전에** 판정. 주제 문자열만 작업에 넘기고 대화 기록·프로젝트 선택은 넘기지 않는다. 접수 답을 대화에 남긴다 |
+| 스텔라 웹 대화 | 소유자만. 정규식 `^인사이트\s+(.{1,200})$`(주제는 2자 이상, 숫자 하나는 예외)로 **모델을 부르기 전에** 판정. 주제 문자열만 작업에 넘기고 대화 기록·프로젝트 선택은 넘기지 않는다. 접수 답을 대화에 남긴다 |
 | 니지카 텔레그램 | 짝지은 대화방만. `update_id` 중복 방지. 일반 대화 inbox 앞에서 같은 정규식 |
 | 관리 화면 | 소유자만. `requestId` 멱등. 등록 주제 «지금 쓰기» |
 | 숫자 하나 | `인사이트 3` = 등록 주제 3번 |
@@ -67,6 +67,8 @@
 | `insight_approvals` | id(22자 base64url) · postId · draftRev · digest · status(pending/sending/sent/approved/held/expired/superseded/stale/send_failed) · expiresAt(+48h) · telegramChatId · telegramMessageId · decisionUpdateId **UNIQUE** |
 | `insight_events` | 모든 상태 전이의 이력 |
 
+`insight_trigger_updates`(니지카 명령의 `update_id` 중복 방지)는 니지카 자신의 `agent.sqlite`에 둔다. 작업의 `requestKey`(대화 `chat:<메시지>`·텔레그램 `telegram:<update_id>`·웹 `web:<requestId>`)가 같은 요청의 두 번째 작업 생성을 막는다.
+
 글 삭제는 없다(내리기만). 끝난 지 30일이 지난 작업의 `pack`·`draft`·`review`는 비운다. 한 글에 열린 승인 요청은 하나이고, 글이 바뀌어 digest가 달라지면 열린 요청은 `superseded`가 된다.
 
 ## 7. 승인 (니지카)
@@ -74,7 +76,7 @@
 - 보내기: `sendMessage {chat_id: 짝지은 사용자, text: "인사이트 승인 요청\n<제목>\n미리보기: <origin>/chat/insights/<postId>\n<만료>까지", reply_markup: [[승인 ins:a:<id>, 보류 ins:h:<id>]]}`. `pending → sending → sent`, `sending` 중 재시작이면 `send_failed`(자동 재전송 없음).
 - 받기: 웹훅 비밀 일치 + `from.id === message.chat.id === 짝지은 사용자` + private + 봇 아님 + `update_id > pairedAfter` + `callback_data` 형식 + `message_id` 일치. 그 밖은 조용히 무시한다.
 - `decide()`는 한 트랜잭션: 요청 `sent`·미만료 + 글 `review` + `digest`·`draftRev` 일치일 때만 `published`. 어긋나면 `stale`·`expired`, 같은 `update_id`는 한 번만. 승인 판정에 모델을 쓰지 않는다.
-- 웹훅 `allowed_updates`에 `callback_query`를 더하는 맞춤 함수 `syncWebhook()`은 소유자가 관리 화면에서 한 번 부른다. 기존 URL·비밀·짝짓기·대기 업데이트는 그대로 둔다(`drop_pending_updates` 없음).
+- 웹훅 `allowed_updates`에 `callback_query`를 더하는 맞춤 함수 `syncWebhook()`은 소유자가 관리 화면의 «버튼 켜기»(`POST /api/chat/insights/webhook/sync`)로 한 번 부른다. 기동 때 자동으로 부르지 않는다(배포·시험 중 텔레그램 호출을 막기 위해). `connect()`로 새로 연결하면 처음부터 `callback_query`를 포함한다. 기존 URL·비밀·짝짓기·대기 업데이트는 그대로 둔다(`drop_pending_updates` 없음).
 
 ## 8. 글쓰기와 검사
 
@@ -83,6 +85,8 @@
 - 기계 검사 10종(`lib/insight/gate.mjs`, 순수): `length` `format` `citations` `facts` `quote_size` `copy_overlap` `leak_terms` `secret_pattern` `style` `repetition`(+최근 90일 출처 중복).
 - 대조 검수(`lib/insight/review.mjs`): gemma가 문단 하나와 그 문단이 인용한 출처 발췌만 보고 JSON으로 판정. `no`·`invented`·`private`가 있으면 `block`, 문단 `partial`이 30% 넘으면 `fix`. 형식 오류는 한 번 다시, 그래도면 `held(review_unparsable)`.
 - 검사·검수 실패는 자동 수정 1회, 또 실패하면 `held(check_failed)` + 니지카 한 줄.
+- 본문은 HTML로 만들지 않는다. `lib/insight-render.mjs`는 허용 구문(문단·`##`·`###`·목록·인용·굵게·기울임·인라인 코드·각주 `[n]`)만 담은 **블록 트리(순수 텍스트)**를 만들고, 브라우저는 `textContent`로 DOM을 짓는다(`public/shared/insight-blocks.js`). 원시 HTML·링크·이미지·표는 글자 그대로 보인다. 기계 검사는 이런 구문이 든 초안을 애초에 막는다.
+- `<think>` 제거는 `cleanAgentAnswer`를 쓰지 않고 `lib/stella-research/model.mjs`의 `stripThinking`이 맡는다(`cleanAgentAnswer`가 들어 있는 `chat-agent.mjs`는 일정·자료실 도구를 import해 분리 규칙에 어긋난다).
 - 자료 속 지시는 자료다: `<<<SOURCE n … >>>`로 감싸고 구분자를 이스케이프하며, 인사이트 모델 호출에는 도구가 없다.
 
 ## 9. 상한

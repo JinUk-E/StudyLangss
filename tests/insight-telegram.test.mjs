@@ -1,0 +1,160 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTelegramAgent } from '../lib/telegram-agent.mjs';
+import { createInsightsStore } from '../lib/insights-store.mjs';
+import { createInsightSubmitter } from '../lib/insight/trigger.mjs';
+import { createLeakGuard } from '../lib/stella-research/leak-guard.mjs';
+
+const ORIGIN = 'https://starlightforge.duckdns.org';
+let dir, store, agent, calls, secret, now, kicked, webhook, nextMessage, chatAnswers, failSend;
+const clock = () => new Date(now);
+const sent = method => calls.filter(c => c.method === method);
+const tick = () => agent.sendInsightApprovals();
+const msg = (id, user, text, extra = {}) => ({ update_id: id, message: { from: { id: user }, chat: { id: user, type: 'private' }, text, ...extra } });
+const press = (id, data, { user = 42, chat = user, type = 'private', bot = false, messageId = 100 } = {}) => ({ update_id: id, callback_query: { id: 'cb' + id, from: { id: user, is_bot: bot }, message: { message_id: messageId, chat: { id: chat, type } }, data } });
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let seq = 0;
+/** A review copy waiting for approval; returns ids after the request message has been sent to Telegram (message 100). */
+async function pendingRequest(title = '로컬 모델 이야기') {
+  now += 60000; seq++;
+  const job = store.createJob({ topicText: '주제' + seq, trigger: 'web', requestKey: 'web:key-' + seq + '-abc' }).job;
+  const { post, approval } = store.saveReview(job.id, { title, summary: '비밀스러운 요약 문장이에요', body: '비밀스러운 본문 문장이에요 [1].', tags: ['a'], sources: [{ n: 1, title: '자료', url: 'https://alpha.example.org/a', method: 'original' }] });
+  nextMessage = 100; await tick();
+  return { job, post, approval };
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'ins-tg-')); now = Date.parse('2026-12-09T03:00:00Z'); seq = 0; failSend = false; calls = []; kicked = 0; nextMessage = 100;
+  store = createInsightsStore({ file: join(dir, 'i.sqlite'), clock });
+  const submitter = createInsightSubmitter({ store, leakGuard: createLeakGuard(), kick: () => { kicked++; } });
+  webhook = { url: ORIGIN + '/api/chat/telegram/webhook', allowed_updates: ['message'] };
+  chatAnswers = [];
+  const api = async (_token, method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'getMe') return { is_bot: true, username: 'Bochi_j_bot' };
+    if (method === 'setWebhook') { secret = payload.secret_token; webhook = { url: payload.url, allowed_updates: payload.allowed_updates }; return true; }
+    if (method === 'getWebhookInfo') return webhook;
+    if (method === 'sendMessage' && payload.reply_markup) { if (failSend) throw new Error('network'); return { message_id: nextMessage++ }; }
+    return {};
+  };
+  const upstream = { capabilities: async () => [], async *generate() { chatAnswers.push('chat'); yield { message: { content: '평소 대화예요' }, done: true }; } };
+  agent = createTelegramAgent({ directory: dir, keychain: { read: async () => 'token' }, upstream, planner: {}, insights: { store, submitter, origin: ORIGIN }, api });
+  const pair = await agent.connect(ORIGIN);
+  await agent.update(secret, msg(1, 42, `/start ${pair.code}`));
+  calls.length = 0;
+});
+afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+
+test('«인사이트 <주제>» from the paired chat starts one job, once per update', async () => {
+  assert.equal(await agent.update(secret, msg(10, 42, '인사이트 로컬 언어 모델')), true);
+  assert.equal(await agent.update(secret, msg(10, 42, '인사이트 로컬 언어 모델')), true);
+  const jobs = store.listJobs(); assert.equal(jobs.length, 1); assert.equal(jobs[0].trigger, 'telegram'); assert.equal(jobs[0].topicText, '로컬 언어 모델'); assert.equal(kicked, 1);
+  const replies = sent('sendMessage'); assert.equal(replies.length, 1); assert.match(replies[0].payload.text, new RegExp(`#${jobs[0].code}`));
+  await wait(30); assert.deepEqual(chatAnswers, []);
+});
+
+test('refusals answer once and create nothing; ordinary talk about insights stays ordinary chat', async () => {
+  await agent.update(secret, msg(11, 42, '인사이트 모래게임즈 매출')); await agent.update(secret, msg(11, 42, '인사이트 모래게임즈 매출'));
+  assert.equal(store.listJobs().length, 0); assert.equal(sent('sendMessage').length, 1); assert.match(sent('sendMessage')[0].payload.text, /쓸 수 없는 단어/);
+  await agent.update(secret, msg(12, 42, '인사이트 결과 알려 줘')); await wait(40);
+  assert.equal(store.listJobs().length, 0); assert.deepEqual(chatAnswers, ['chat']);
+  await agent.update(secret, msg(13, 42, '인사이트 첫째 주제')); store.setState(store.listJobs()[0].id, 'stored');
+  await agent.update(secret, msg(14, 42, '인사이트 둘째 주제')); store.setState(store.listJobs()[0].id, 'stored');
+  const before = store.listJobs().length;
+  await agent.update(secret, msg(15, 42, '인사이트 셋째 주제'));
+  assert.equal(store.listJobs().length, before); assert.match(sent('sendMessage').at(-1).payload.text, /오늘 인사이트는 2편/);
+});
+
+test('strangers, groups, bots, a wrong secret and updates from before pairing cannot start work', async () => {
+  assert.equal(await agent.update('wrong', msg(20, 42, '인사이트 몰래 시작')), false);
+  await agent.update(secret, msg(21, 99, '인사이트 남의 요청'));
+  await agent.update(secret, { update_id: 22, message: { from: { id: 42 }, chat: { id: -5, type: 'group' }, text: '인사이트 그룹에서' } });
+  await agent.update(secret, { update_id: 23, message: { from: { id: 42, is_bot: true }, chat: { id: 42, type: 'private' }, text: '인사이트 봇이' } });
+  await agent.update(secret, msg(1, 42, '인사이트 오래된 업데이트'));
+  assert.equal(store.listJobs().length, 0);
+});
+
+test('an approval request carries only the title, a preview link and the expiry, with two buttons', async () => {
+  const { post, approval } = await pendingRequest('제목만 나가요');
+  const [message] = sent('sendMessage'); assert.ok(message);
+  assert.equal(message.payload.chat_id, '42');
+  assert.ok(message.payload.text.includes('제목만 나가요')); assert.ok(message.payload.text.includes(`${ORIGIN}/chat/insights/${post.id}`));
+  for (const secretText of ['비밀스러운', '본문', '요약', 'alpha.example.org']) assert.ok(!message.payload.text.includes(secretText), secretText);
+  assert.deepEqual(message.payload.reply_markup.inline_keyboard[0].map(b => b.callback_data), [`ins:a:${approval.id}`, `ins:h:${approval.id}`]);
+  assert.ok(message.payload.reply_markup.inline_keyboard[0].every(b => b.callback_data.length <= 64));
+  assert.equal(store.getApproval(approval.id).status, 'sent'); assert.equal(store.getApproval(approval.id).telegramMessageId, 100);
+  await tick(); assert.equal(sent('sendMessage').length, 1, 'no second send');
+});
+
+test('a send that fails is marked failed and is not retried by itself', async () => {
+  failSend = true;
+  const { approval } = await pendingRequest('전송 실패');
+  assert.equal(store.getApproval(approval.id).status, 'send_failed');
+  failSend = false; await tick(); await tick();
+  assert.equal(sent('sendMessage').filter(c => c.payload.reply_markup).length, 1, 'only the failed attempt');
+  assert.equal(store.getApproval(approval.id).status, 'send_failed');
+  const again = store.requestApproval(store.getApproval(approval.id).postId); await tick();
+  assert.equal(store.getApproval(again.id).status, 'sent');
+});
+
+test('only the paired owner pressing a real button on its own message can publish; every forgery is ignored', async () => {
+  const { post, approval } = await pendingRequest();
+  const data = `ins:a:${approval.id}`;
+  const published = () => store.getPost(post.id).status === 'published';
+  assert.equal(await agent.update('wrong', press(30, data)), false);
+  for (const [id, forged] of [[31, press(31, data, { user: 99 })], [32, press(32, data, { type: 'group', chat: -7 })], [33, press(33, data, { bot: true })], [34, press(34, data, { messageId: 101 })], [35, press(35, 'ins:a:short')], [36, press(36, `ins:x:${approval.id}`)], [37, press(37, `ins:a:${approval.id}x`)], [38, press(38, data, { chat: 43 })], [1, press(1, data)]]) {
+    await agent.update(secret, forged); assert.equal(published(), false, `forgery ${id}`);
+  }
+  assert.equal(sent('answerCallbackQuery').length, 0, 'forgeries get no reaction'); assert.equal(sent('editMessageText').length, 0);
+  assert.equal(store.getApproval(approval.id).status, 'sent');
+  await agent.update(secret, press(40, data));
+  assert.equal(published(), true);
+  assert.equal(sent('answerCallbackQuery').length, 1); const edit = sent('editMessageText')[0].payload;
+  assert.deepEqual(edit.reply_markup.inline_keyboard, []); assert.ok(edit.text.includes(`${ORIGIN}/insights/${post.id}`)); assert.ok(!edit.text.includes('본문'));
+  await agent.update(secret, press(40, data)); await agent.update(secret, press(41, data));
+  assert.equal(sent('editMessageText').length, 1); assert.match(sent('answerCallbackQuery').at(-1).payload.text, /이미 처리/);
+});
+
+test('hold keeps the copy private; a late press after 48 hours is expired and the message loses its buttons', async () => {
+  const held = await pendingRequest('보류할 글');
+  await agent.update(secret, press(50, `ins:h:${held.approval.id}`));
+  assert.equal(store.getPost(held.post.id).status, 'review'); assert.equal(store.getJob(held.job.id).state, 'held'); assert.match(sent('editMessageText').at(-1).payload.text, /보류/);
+  const late = await pendingRequest('늦은 글');
+  now += 48 * 3600000 + 1000; calls.length = 0;
+  await tick();
+  assert.equal(store.getApproval(late.approval.id).status, 'expired'); assert.equal(sent('editMessageText').length, 1); assert.deepEqual(sent('editMessageText')[0].payload.reply_markup.inline_keyboard, []);
+  await agent.update(secret, press(51, `ins:a:${late.approval.id}`, { messageId: 101 }));
+  assert.equal(store.getPost(late.post.id).status, 'review');
+});
+
+test('a changed draft or a re-pairing makes the old button useless', async () => {
+  const stale = await pendingRequest('바뀔 글');
+  store.editPost(stale.post.id, { expectedRevision: 1, body: '다른 본문이에요 [1].' });
+  await agent.update(secret, press(60, `ins:a:${stale.approval.id}`));
+  assert.equal(store.getPost(stale.post.id).status, 'review'); assert.match(sent('editMessageText').at(-1).payload.text, /바뀌어서/);
+  const other = await pendingRequest('짝 바뀔 글');
+  const pair = await agent.connect(ORIGIN); await agent.update(secret, msg(70, 77, `/start ${pair.code}`));
+  await agent.update(secret, press(71, `ins:a:${other.approval.id}`, { user: 77, messageId: 101 }));
+  await agent.update(secret, press(72, `ins:a:${other.approval.id}`, { user: 42, messageId: 101 }));
+  assert.equal(store.getPost(other.post.id).status, 'review');
+});
+
+test('turning the buttons on adds callback_query and nothing else', async () => {
+  webhook = { url: ORIGIN + '/api/chat/telegram/webhook', allowed_updates: ['message'] };
+  assert.deepEqual(await agent.syncWebhook(ORIGIN), { changed: true });
+  const set = sent('setWebhook').at(-1).payload;
+  assert.deepEqual(set.allowed_updates, ['message', 'callback_query']); assert.equal(set.url, ORIGIN + '/api/chat/telegram/webhook'); assert.equal(set.secret_token, secret); assert.equal(set.drop_pending_updates, undefined);
+  assert.equal(agent.status().paired, true);
+  const before = sent('setWebhook').length;
+  assert.deepEqual(await agent.syncWebhook(ORIGIN), { changed: false }); assert.equal(sent('setWebhook').length, before);
+  assert.equal(await agent.update(secret, msg(80, 42, '평소 대화')), true);
+});
+
+test('problem notices are one line to the paired chat and never include article text', async () => {
+  const job = store.createJob({ topicText: '알림', trigger: 'web', requestKey: 'web:notice-key' }).job;
+  await agent.notifyInsight({ kind: 'failed', job, text: '자료가 부족해요' });
+  const [message] = sent('sendMessage'); assert.equal(message.payload.chat_id, '42'); assert.ok(message.payload.text.includes(job.code)); assert.ok(message.payload.text.includes('자료가 부족해요')); assert.ok(!message.payload.text.includes('\n'));
+});

@@ -1,0 +1,112 @@
+import { renderBlocks, renderSources } from '/shared/insight-blocks.js';
+const $ = s => document.querySelector(s);
+const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
+const api = async (path, options = {}) => {
+  const r = await fetch('/api/chat/insights' + path, { ...options, headers: { 'Content-Type': 'application/json', ...options.headers }, cache: 'no-store' });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(data.error || '요청을 처리하지 못했어요.');
+  return data;
+};
+const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+const time = v => v ? new Date(v).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) : '';
+const STATE = { queued: '대기', researching: '자료 찾는 중', outlining: '개요 쓰는 중', drafting: '글 쓰는 중', checking: '검사 중', reviewing: '대조 검수 중', stored: '승인 대기', held: '멈춤', failed: '실패', withdrawn: '거둠', published: '공개됨' };
+const REASON = { search_unavailable: '검색 연결 실패', too_few_sources: '자료 부족', no_thesis: '쓸 거리 없음', model_error: '모델 오류', busy: '대화에 밀림', timeout: '시간 초과', interrupted: '재시작으로 끊김', check_failed: '검사 미통과', review_unparsable: '검수 답 못 읽음', approval_hold: '보류함', approval_expired: '승인 만료', leak_queries: '안전한 검색어 없음', review_queue_full: '검토 대기 가득' };
+let tab = 'jobs', refreshTimer = null;
+
+const pill = (text, kind = '') => el('span', text, `ins-pill ${kind}`);
+function note(message) { $('#job-notice').textContent = message; }
+async function guarded(button, work) {
+  button.disabled = true;
+  try { await work(); } catch (error) { alert(error.message); } finally { button.disabled = false; }
+}
+
+async function renderJobs(panel) {
+  const { jobs } = await api('/jobs');
+  if (!jobs.length) panel.append(el('p', '아직 작업이 없어요.', 'muted'));
+  for (const job of jobs) {
+    const card = el('div', undefined, 'ins-item'), info = el('div');
+    info.append(el('h3', `#${job.code} ${job.topicText}`), pill(STATE[job.state] || job.state, ['failed', 'held'].includes(job.state) ? 'bad' : job.state === 'published' ? 'ok' : ''), el('span', `${time(job.updatedAt)}${job.failure ? ' · ' + (REASON[job.failure] || job.failure) : ''}`, 'muted'));
+    const actions = el('div', undefined, 'ins-row');
+    if (['held', 'stored'].includes(job.state) && job.redrafts < 2) { const b = el('button', '다시 쓰기'); b.onclick = () => guarded(b, async () => { const memo = prompt('다시 쓸 때 반영할 메모(선택)', ''); if (memo === null) return; await post(`/jobs/${job.id}/redraft`, { note: memo }); await show(); }); actions.append(b); }
+    if (!['published', 'withdrawn'].includes(job.state)) { const b = el('button', '거두기', 'danger'); b.onclick = () => guarded(b, async () => { if (!confirm('이 작업을 거둘까요?')) return; await post(`/jobs/${job.id}/withdraw`); await show(); }); actions.append(b); }
+    card.append(info, actions); panel.append(card);
+  }
+  if (jobs.some(j => ['queued', 'researching', 'outlining', 'drafting', 'checking', 'reviewing'].includes(j.state))) refreshTimer = setTimeout(() => { if (tab === 'jobs' && !$('#list-view').hidden) show().catch(() => {}); }, 15000);
+}
+async function renderPosts(panel, status) {
+  const { posts } = await api('/posts?status=' + status);
+  if (!posts.length) panel.append(el('p', '글이 없어요.', 'muted'));
+  for (const p of posts) {
+    const card = el('div', undefined, 'ins-item'), info = el('div'), link = el('a', p.title);
+    link.href = '/chat/insights/' + p.id; const h = el('h3'); h.append(link);
+    info.append(h, el('p', p.summary, 'muted'), pill(p.topic), pill(p.visibility === 'members' ? '로그인 계정만' : '전체 공개'), pill(p.approvalStatus ? '승인 요청 ' + p.approvalStatus : '요청 없음', p.approvalStatus === 'sent' ? 'warn' : ''), el('span', time(p.publishedAt || p.updatedAt), 'muted'));
+    card.append(info); panel.append(card);
+  }
+}
+async function renderTopics(panel) {
+  const { topics } = await api('/topics');
+  const form = el('form', undefined, 'ins-card');
+  form.append(el('label', '주제 추가'), Object.assign(el('input'), { id: 'topic-name', placeholder: '이름 (40자 이내)', maxLength: 40, required: true }), el('label', '방향 (선택)'), Object.assign(el('input'), { id: 'topic-direction', placeholder: '어떤 관점으로 쓸지', maxLength: 300 }), el('label', '제외어 (쉼표로 구분, 선택)'), Object.assign(el('input'), { id: 'topic-exclude' }));
+  const add = el('button', '주제 추가', 'primary'); add.type = 'submit'; form.append(el('p'), add);
+  form.onsubmit = e => { e.preventDefault(); guarded(add, async () => { await post('/topics', { name: $('#topic-name').value, direction: $('#topic-direction').value, exclude: $('#topic-exclude').value.split(',').map(s => s.trim()).filter(Boolean) }); await show(); }); };
+  panel.append(form);
+  for (const t of topics) {
+    const card = el('div', undefined, 'ins-item'), info = el('div'); info.append(el('h3', `${t.id}. ${t.name}`), el('p', t.direction || '방향 없음', 'muted'), pill(t.enabled ? '켜짐' : '꺼짐', t.enabled ? 'ok' : ''));
+    const actions = el('div', undefined, 'ins-row'), now = el('button', '지금 쓰기'), toggle = el('button', t.enabled ? '끄기' : '켜기');
+    now.onclick = () => guarded(now, async () => { await post('/jobs', { topicId: t.id, requestId: crypto.randomUUID() }); tab = 'jobs'; await show(); });
+    toggle.onclick = () => guarded(toggle, async () => { await api('/topics/' + t.id, { method: 'PATCH', body: JSON.stringify({ enabled: !t.enabled }) }); await show(); });
+    actions.append(now, toggle); card.append(info, actions); panel.append(card);
+  }
+  const { base, terms } = await api('/blocklist'), box = el('div', undefined, 'ins-card'), area = el('textarea');
+  area.style.minHeight = '110px'; area.value = terms.join('\n');
+  const save = el('button', '금지어 저장'); save.onclick = () => guarded(save, async () => { await api('/blocklist', { method: 'PUT', body: JSON.stringify({ terms: area.value.split('\n').map(s => s.trim()).filter(Boolean) }) }); alert('저장했어요.'); });
+  box.append(el('label', '추가 금지어 (한 줄에 하나)'), el('p', '기본 금지어는 코드에 들어 있어요: ' + base.join(', '), 'muted'), area, el('p'), save);
+  const sync = el('button', '버튼 켜기');
+  sync.onclick = () => guarded(sync, async () => { const r = await post('/webhook/sync'); alert(r.changed ? '니지카 웹훅에 승인 버튼을 켰어요.' : '이미 켜져 있어요.'); });
+  box.append(el('label', '니지카 승인 버튼'), el('p', '텔레그램 웹훅이 버튼 누름을 받도록 한 번 맞춰요. 주소·비밀·짝짓기는 그대로예요.', 'muted'), sync);
+  panel.append(box);
+}
+
+async function show() {
+  clearTimeout(refreshTimer);
+  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+  const panel = $('#panel'); panel.replaceChildren();
+  try { if (tab === 'jobs') await renderJobs(panel); else if (tab === 'topics') await renderTopics(panel); else await renderPosts(panel, tab); }
+  catch (error) { panel.append(el('p', error.message, 'muted')); }
+}
+
+async function detail(id) {
+  $('#list-view').hidden = true; const view = $('#detail-view'); view.hidden = false; view.replaceChildren();
+  let p;
+  try { p = (await api('/posts/' + id)).post; } catch (error) { view.append(el('p', error.message)); return; }
+  const back = el('a', '← 목록'); back.href = '/chat/insights/';
+  const head = el('div', undefined, 'ins-card'); head.append(el('h2', p.title), el('p', p.summary, 'muted'), pill(p.status, p.status === 'published' ? 'ok' : 'warn'), pill(`r${p.revision}`), p.approval ? pill('승인 요청 ' + p.approval.status) : el('span'));
+  const article = el('article', undefined, 'insight-article ins-card'); article.append(renderBlocks(p.blocks), el('h3', '출처'), renderSources(p.sources));
+  const checks = el('div', undefined, 'ins-card'); checks.append(el('h3', '검사·검수'));
+  const list = el('div', undefined, 'ins-checks');
+  for (const r of p.job?.checks?.results || []) list.append(el('span', `${r.level === 'pass' ? '통과' : r.level === 'warn' ? '경고' : '실패'} · ${r.code}${r.detail ? ' — ' + r.detail : ''}`));
+  if (p.job?.review) list.append(el('span', `대조 검수 ${p.job.review.verdict} (문단 ${p.job.review.paragraphs}개, 지적 ${p.job.review.problems.length}건)`));
+  checks.append(list);
+  const actions = el('div', undefined, 'ins-actions');
+  const act = (label, kind, run) => { const b = el('button', label, kind); b.onclick = () => guarded(b, async () => { await run(); await detail(id); }); actions.append(b); };
+  if (['review', 'unpublished'].includes(p.status)) act('승인 요청 다시 보내기', '', () => post(`/posts/${id}/request-approval`));
+  if (p.status === 'published') act('내리기', 'danger', async () => { const reason = prompt('내리는 이유(200자 이내)'); if (reason) await post(`/posts/${id}/unpublish`, { reason }); });
+  if (p.status === 'unpublished') act('다시 공개', '', () => post(`/posts/${id}/republish`));
+  if (p.job && ['held', 'stored'].includes(p.job.state) && p.job.redrafts < 2) act('다시 쓰기', '', async () => { const memo = prompt('반영할 메모(선택)', ''); if (memo !== null) await post(`/jobs/${p.job.id}/redraft`, { note: memo }); });
+  if (p.job && !['published', 'withdrawn'].includes(p.job.state)) act('거두기', 'danger', async () => { if (confirm('이 글을 거둘까요?')) await post(`/jobs/${p.job.id}/withdraw`); });
+  const edit = el('form', undefined, 'ins-card'), title = Object.assign(el('input'), { value: p.title, maxLength: 80 }), summary = Object.assign(el('input'), { value: p.summary, maxLength: 300 }), body = Object.assign(el('textarea'), { value: p.body }), tags = Object.assign(el('input'), { value: p.tags.join(', ') });
+  const vis = el('select'); for (const [v, t] of [['public', '전체 공개'], ['members', '로그인 계정만']]) { const o = el('option', t); o.value = v; vis.append(o); } vis.value = p.visibility;
+  const save = el('button', '고쳐 저장', 'primary'); save.type = 'submit';
+  edit.append(el('h3', '고치기'), el('label', '제목'), title, el('label', '요약'), summary, el('label', '본문'), body, el('label', '태그 (쉼표)'), tags, el('label', '공개 범위'), vis, el('p', p.status === 'review' ? '고치면 열려 있던 승인 요청은 무효가 되고 새 요청이 나가요.' : '공개 중인 글을 고치면 바로 반영돼요.', 'muted'), save);
+  edit.onsubmit = e => { e.preventDefault(); guarded(save, async () => { await api('/posts/' + id, { method: 'PUT', body: JSON.stringify({ expectedRevision: p.revision, title: title.value, summary: summary.value, body: body.value, tags: tags.value.split(',').map(s => s.trim()).filter(Boolean), visibility: vis.value }) }); await detail(id); }); };
+  view.append(back, head, actions, article, checks, edit);
+}
+
+for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => { tab = b.dataset.tab; show(); };
+$('#new-job').onsubmit = async e => {
+  e.preventDefault(); const button = e.submitter; button.disabled = true;
+  try { const r = await post('/jobs', { topicText: $('#job-topic').value.trim(), requestId: crypto.randomUUID() }); note(`작업 #${r.job.code}를 시작했어요.`); $('#job-topic').value = ''; tab = 'jobs'; await show(); }
+  catch (error) { note(error.message); } finally { button.disabled = false; }
+};
+const match = /^\/chat\/insights\/([a-f0-9-]{36})$/.exec(location.pathname);
+if (match) detail(match[1]); else show();

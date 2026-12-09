@@ -16,7 +16,7 @@ import { runChatAgent } from './lib/chat-agent.mjs';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadAuth } from './lib/auth.mjs';
 import { assert } from './lib/validation.mjs';
@@ -34,6 +34,13 @@ import { createTelegramKeychain } from './lib/telegram-keychain.mjs';
 import { createTelegramAgent } from './lib/telegram-agent.mjs';
 import { createWeeklyPlans } from './lib/weekly-plans.mjs';
 import { collectScheduleCandidates } from './lib/schedule-candidates.mjs';
+import { createInsightsStore } from './lib/insights-store.mjs';
+import { createLeakGuard } from './lib/stella-research/leak-guard.mjs';
+import { createBackgroundLock } from './lib/stella-research/background-lock.mjs';
+import { createSourceFetcher } from './lib/stella-research/source-fetcher.mjs';
+import { createResearchRunner } from './lib/stella-research/runner.mjs';
+import { createInsightSubmitter, parseInsightCommand } from './lib/insight/trigger.mjs';
+import { createInsightRoutes } from './lib/insight-routes.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const telegramKeychain = createTelegramKeychain(root);
@@ -56,11 +63,21 @@ let naverMailRequest=null;
 let briefingRequest=null;
 const newsOrigin='https://starlightforge.duckdns.org';
 const newsOAuth=createNewsOAuth(stores.owner.db,{origin:newsOrigin,accounts:authenticate.accounts,authenticate});
+const insightsFile = resolve(process.env.INSIGHTS_DB || resolve(root, 'data/insights/insights.sqlite'));
+const insights = createInsightsStore({ file: insightsFile });
+const blocklistFile = resolve(dirname(insightsFile), 'blocklist.json');
+const leakGuard = createLeakGuard({ file: blocklistFile });
+const backgroundLock = createBackgroundLock();
+let insightRunner = null;
+const insightSubmitter = createInsightSubmitter({ store: insights, leakGuard, kick: () => insightRunner?.kick() });
 const library = createTeamLibrary(process.env.STELLA_LIBRARY_DIR || resolve(data,'team-library'));
 const libraryHealth = startLibraryHealth(library,resolve(data,'maintenance'));
-const maintenance = startLibraryMaintenance({library,store:stores.owner,upstream,directory:resolve(data,'maintenance'),model:process.env.STELLA_MAINTENANCE_MODEL||'qwen3.8:27b',isBusy:()=>active.size>0});
+const maintenance = startLibraryMaintenance({library,store:stores.owner,upstream,directory:resolve(data,'maintenance'),model:process.env.STELLA_MAINTENANCE_MODEL||'qwen3.8:27b',isBusy:()=>active.size>0,lock:backgroundLock});
 let sketches;
-const telegramAgent = createTelegramAgent({ directory:resolve(data,'telegram'), keychain:telegramKeychain, upstream, planner:stores.owner.planner, reminderDb:stores.owner.db, ideas, getSketches:()=>sketches, news, collectSchedule:()=>collectScheduleCandidates({includeTimelines:false,readMail:async()=>JSON.parse((await execFileAsync('/usr/bin/python3',[resolve(root,'scripts/news/naver_mail.py'),'collect-schedule'],{timeout:110000,maxBuffer:128*1024})).stdout)}), acquire:()=>{if(active.size)return null;const key='telegram:agent';active.set(key,new AbortController());return ()=>active.delete(key);} });
+const telegramAgent = createTelegramAgent({ directory:resolve(data,'telegram'), keychain:telegramKeychain, upstream, planner:stores.owner.planner, reminderDb:stores.owner.db, ideas, getSketches:()=>sketches, news, collectSchedule:()=>collectScheduleCandidates({includeTimelines:false,readMail:async()=>JSON.parse((await execFileAsync('/usr/bin/python3',[resolve(root,'scripts/news/naver_mail.py'),'collect-schedule'],{timeout:110000,maxBuffer:128*1024})).stdout)}), insights:{store:insights,submitter:insightSubmitter,origin:newsOrigin}, acquire:()=>{if(active.size)return null;const key='telegram:agent';active.set(key,new AbortController());return ()=>active.delete(key);} });
+insightRunner = createResearchRunner({ upstream, search: (query, signal, options) => upstream.search(query, signal, options), fetchSource: createSourceFetcher().fetch, store: insights, clock: () => new Date(), isBusy: () => active.size > 0, lock: backgroundLock, notify: event => telegramAgent.notifyInsight(event) },
+  { writerModel: process.env.STELLA_INSIGHT_MODEL || 'qwen3.8:27b', reviewModel: process.env.STELLA_INSIGHT_REVIEW_MODEL || 'gemma4:12b', leakGuard });
+const insightRoutes = createInsightRoutes({ store: insights, submitter: insightSubmitter, runner: insightRunner, leakGuard, blocklistFile, syncWebhook: origin => telegramAgent.syncWebhook(origin), origin: newsOrigin });
 sketches=createSketchWorkflow({db:stores.owner.db,ideas,client:createYuhwaClient({keychain:createYuhwaKeychain(root)}),notify:(image,title)=>telegramAgent.sendSketchPreview(image,title)});
 const ownerLibrary = user => { assert(user.id === 'owner','자료실은 소유자 전용입니다.',403); assert(library,'자료실이 연결되지 않았습니다.',503); return library; };
 const validProject = project => {assert(typeof project==='string' && library.projects().some(p=>p.id===project),'프로젝트를 선택하세요.');return project;};
@@ -72,6 +89,8 @@ const staticFiles = new Map([
   ['/chat/ideas.js', ['ideas.js', 'text/javascript']],
   ['/chat/library.js', ['library.js', 'text/javascript']],
   ['/chat/news/', ['news/index.html', 'text/html']], ['/chat/news/app.js', ['news/app.js', 'text/javascript']], ['/chat/news/styles.css', ['news/styles.css', 'text/css']], ['/chat/news/report-format.js', ['news/report-format.js', 'text/javascript']],
+  ['/chat/insights/', ['insights/index.html', 'text/html']], ['/chat/insights/app.js', ['insights/app.js', 'text/javascript']], ['/chat/insights/styles.css', ['insights/styles.css', 'text/css']],
+  ['/shared/insight-blocks.js', ['../shared/insight-blocks.js', 'text/javascript']],
   ['/shared/shell.js', ['../shared/shell.js', 'text/javascript']], ['/shared/shell.css', ['../shared/shell.css', 'text/css']]
 ]);
 
@@ -95,11 +114,24 @@ function sameOrigin(req) {
   }
 }
 
+/** «인사이트 <주제>» in the Stella chat. A plain rule, no model: only the topic text goes on, never the conversation. */
+function insightFromChat(res, id, input, store, command) {
+  const assistantId = store.begin(id, input.content.trim(), input.model);
+  const result = insightSubmitter.submit({ topicId: command.topicNumber ?? null, text: command.topicText ?? null, trigger: 'chat', requestKey: `chat:${assistantId}` });
+  const text = result.reply || `인사이트 작업 #${result.job.code}는 이미 접수했어요.`;
+  store.finish(assistantId, text, 'complete', []);
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' });
+  res.write(`${JSON.stringify({ type: 'start', thread: store.thread(id) })}\n${JSON.stringify({ type: 'delta', text })}\n${JSON.stringify({ type: 'done', complete: true, messageId: assistantId })}\n`);
+  res.end();
+}
+
 async function send(req, res, id, input, store, user) {
   input = { ...input, model: stellaModel };
   assert(typeof input.content === 'string' && input.content.trim().length > 0 && input.content.length <= 12000, '메시지는 1~12,000자로 입력하세요.');
   assert(typeof input.model === 'string' && input.model.length <= 160, '모델을 선택하세요.');
   assert(input.search === undefined || typeof input.search === 'boolean', '검색 설정이 올바르지 않습니다.');
+  const insightCommand = user.id === 'owner' ? parseInsightCommand(input.content) : null;
+  if (insightCommand) return insightFromChat(res, id, input, store, insightCommand);
   assert(!active.size, '다른 답변을 작성 중입니다. 완료 후 다시 보내 주세요.', 409);
   const controller = new AbortController();
   const activeKey = `${user.id}:${id}`;
@@ -199,8 +231,11 @@ const server = createServer(async (req, res) => {
     }
     if (!await authenticate(req, res)) return;
     sameOrigin(req);
-    const sharedAsset = ['/shared/shell.js', '/shared/shell.css'].includes(path) && ['GET', 'HEAD'].includes(method);
+    const sharedAsset = ['/shared/shell.js', '/shared/shell.css', '/shared/insight-blocks.js'].includes(path) && ['GET', 'HEAD'].includes(method);
     if (!sharedAsset && !requireAccess(req, res, 'chat')) return;
+    if(path.startsWith('/chat/insights')||path.startsWith('/api/chat/insights'))assert(req.user.id==='owner','인사이트 관리는 소유자 전용입니다.',403);
+    if(path==='/chat/insights'&&['GET','HEAD'].includes(method)){res.writeHead(302,{Location:'/chat/insights/'});return res.end();}
+    if(/^\/chat\/insights\/[a-f0-9-]{36}$/.test(path)&&['GET','HEAD'].includes(method)){const content=await readFile(resolve(root,'public/chat/insights/index.html'));res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(method==='HEAD'?undefined:content);}
     if(path==='/chat/news'){assert(req.user.id==='owner','소식은 소유자 전용입니다.',403);res.writeHead(302,{Location:'/chat/news/'});return res.end();}
     if(path.startsWith('/chat/news/')||path.startsWith('/api/chat/news'))assert(req.user.id==='owner','소식은 소유자 전용입니다.',403);
     if (path === '/chat' && ['GET', 'HEAD'].includes(method)) { res.writeHead(302, { Location: '/chat/' }); return res.end(); }
@@ -209,6 +244,7 @@ const server = createServer(async (req, res) => {
       const content = await readFile(resolve(root, 'public/chat', file));
       res.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8` }); return res.end(method === 'HEAD' ? undefined : content);
     }
+    if (await insightRoutes({ req, res, path, method, body, json })) return;
     if (path === '/api/chat/health' && method === 'GET') return json(res, 200, { ok: true });
     if (path === '/api/chat/me' && method === 'GET') return json(res, 200, { user: { id: req.user.id, username: req.user.username, permissions: req.user.permissions, isAdmin: req.user.isAdmin } });
     if (path === '/api/chat/telegram/token') {
@@ -375,10 +411,10 @@ server.listen(port, host, () => console.log(`Starlight Chat is running at http:/
 let closing = false;
 function shutdown() {
   if (closing) return; closing = true;
-  libraryHealth.close(); maintenance.close(); sketches.close();
+  libraryHealth.close(); maintenance.close(); sketches.close(); insightRunner.close();
   for (const controller of active.values()) controller.abort();
   const closed = Promise.resolve(tts.close()).catch(() => {});
-  server.close(() => { closed.finally(() => { stores.close(); authenticate.accounts.close(); process.exit(0); }); });
+  server.close(() => { closed.finally(() => { stores.close(); insights.close(); authenticate.accounts.close(); process.exit(0); }); });
   server.closeIdleConnections();
   setTimeout(() => server.closeAllConnections(), 5000).unref();
 }

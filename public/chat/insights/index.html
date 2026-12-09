@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#fcf8f4"><title>인사이트 관리 · 별빛공방</title><link rel="stylesheet" href="/shared/shell.css"><link rel="stylesheet" href="/chat/insights/styles.css"><script type="module" src="/shared/shell.js"></script><script type="module" src="/chat/insights/app.js"></script></head>
+<body data-section="insights"><main class="ins-shell">
+  <header class="ins-heading"><div><p class="eyebrow">STELLA · INSIGHTS</p><h1>스텔라 인사이트</h1><p class="muted">주제를 주면 스텔라가 자료를 찾아 글을 써요. 공개는 니지카의 텔레그램 승인으로만 돼요.</p></div></header>
+  <section id="list-view">
+    <form id="new-job" class="ins-card"><label for="job-topic">새 글 요청</label><div class="ins-row"><input id="job-topic" maxlength="200" placeholder="주제를 적어 주세요" autocomplete="off" required><button type="submit">글쓰기 시작</button></div><p id="job-notice" role="status" aria-live="polite" class="muted"></p></form>
+    <div class="ins-tabs" role="tablist" aria-label="인사이트 목록"><button type="button" role="tab" data-tab="jobs" aria-selected="true">작업</button><button type="button" role="tab" data-tab="review" aria-selected="false">검토 대기</button><button type="button" role="tab" data-tab="published" aria-selected="false">공개</button><button type="button" role="tab" data-tab="unpublished" aria-selected="false">내림</button><button type="button" role="tab" data-tab="topics" aria-selected="false">주제</button></div>
+    <div id="panel" role="tabpanel"></div>
+  </section>
+  <section id="detail-view" hidden></section>
+</main></body></html>
