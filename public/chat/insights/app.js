@@ -97,7 +97,8 @@ async function detail(id) {
   const edit = el('form', undefined, 'ins-card'), title = Object.assign(el('input'), { value: p.title, maxLength: 80 }), summary = Object.assign(el('input'), { value: p.summary, maxLength: 300 }), body = Object.assign(el('textarea'), { value: p.body }), tags = Object.assign(el('input'), { value: p.tags.join(', ') });
   const vis = el('select'); for (const [v, t] of [['public', '전체 공개'], ['members', '로그인 계정만']]) { const o = el('option', t); o.value = v; vis.append(o); } vis.value = p.visibility;
   const save = el('button', '고쳐 저장', 'primary'); save.type = 'submit';
-  edit.append(el('h3', '고치기'), el('label', '제목'), title, el('label', '요약'), summary, el('label', '본문'), body, el('label', '태그 (쉼표)'), tags, el('label', '공개 범위'), vis, el('p', p.status === 'review' ? '고치면 열려 있던 승인 요청은 무효가 되고 새 요청이 나가요.' : '공개 중인 글을 고치면 바로 반영돼요.', 'muted'), save);
+  edit.append(el('h3', '고치기'), el('label', '제목'), title, el('label', '요약'), summary, el('label', '본문'), body, el('label', '태그 (쉼표)'), tags, el('label', '공개 범위'), vis, el('p', p.status === 'review' ? '고치면 열려 있던 승인 요청은 무효가 되고 새 요청이 나가요.' : '공개 중인 글은 먼저 내린 뒤 고칠 수 있어요. 고친 뒤에는 새 승인이 있어야 다시 공개돼요.', 'muted'), save);
+  if (p.status === 'published') for (const n of edit.querySelectorAll('input,textarea,select,button')) n.disabled = true;
   edit.onsubmit = e => { e.preventDefault(); guarded(save, async () => { await api('/posts/' + id, { method: 'PUT', body: JSON.stringify({ expectedRevision: p.revision, title: title.value, summary: summary.value, body: body.value, tags: tags.value.split(',').map(s => s.trim()).filter(Boolean), visibility: vis.value }) }); await detail(id); }); };
   view.append(back, head, actions, article, checks, edit);
 }

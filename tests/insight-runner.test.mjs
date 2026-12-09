@@ -159,4 +159,12 @@ test('the runner and the library maintenance share one background lock', async (
   insightHeld();
   await maintenance.run('2026-12-09'); assert.deepEqual(calls, ['maintenance', 'maintenance']); assert.equal(lock.held(), null);
   maintenance.close();
+
+  const broken = startLibraryMaintenance({ library, store: { announce() {}, drafts: {}, db: {} }, upstream: { capabilities: async () => [] }, directory: join(dir, 'maintenance2'), auto: false, lock, now: () => new Date(now) });
+  const fs = await import('node:fs');
+  fs.mkdirSync(join(dir, 'maintenance2'), { recursive: true });
+  fs.rmSync(join(dir, 'maintenance2'), { recursive: true, force: true });
+  await assert.rejects(broken.run('2026-12-10'));
+  assert.equal(lock.held(), null); assert.equal(broken.status().running, false);
+  broken.close();
 });

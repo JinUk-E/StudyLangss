@@ -75,6 +75,7 @@
 
 - 보내기: `sendMessage {chat_id: 짝지은 사용자, text: "인사이트 승인 요청\n<제목>\n미리보기: <origin>/chat/insights/<postId>\n<만료>까지", reply_markup: [[승인 ins:a:<id>, 보류 ins:h:<id>]]}`. `pending → sending → sent`, `sending` 중 재시작이면 `send_failed`(자동 재전송 없음).
 - 받기: 웹훅 비밀 일치 + `from.id === message.chat.id === 짝지은 사용자` + private + 봇 아님 + `update_id > pairedAfter` + `callback_data` 형식 + `message_id` 일치. 그 밖은 조용히 무시한다.
+- 공개 중인 글은 제자리에서 고치지 못한다(409). 내린 글을 고치면 digest가 달라져 «다시 공개»가 막히고, 새 승인 요청을 보내 **다시 승인**을 받아야 한다(`decide()`는 `review`뿐 아니라 `unpublished` 글의 다시 승인도 공개로 처리한다). 편집 API는 금지어 검사를 거친다.
 - `decide()`는 한 트랜잭션: 요청 `sent`·미만료 + 글 `review` + `digest`·`draftRev` 일치일 때만 `published`. 어긋나면 `stale`·`expired`, 같은 `update_id`는 한 번만. 승인 판정에 모델을 쓰지 않는다.
 - 웹훅 `allowed_updates`에 `callback_query`를 더하는 맞춤 함수 `syncWebhook()`은 소유자가 관리 화면의 «버튼 켜기»(`POST /api/chat/insights/webhook/sync`)로 한 번 부른다. 기동 때 자동으로 부르지 않는다(배포·시험 중 텔레그램 호출을 막기 위해). `connect()`로 새로 연결하면 처음부터 `callback_query`를 포함한다. 기존 URL·비밀·짝짓기·대기 업데이트는 그대로 둔다(`drop_pending_updates` 없음).
 

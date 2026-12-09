@@ -133,7 +133,7 @@ test('expiry after 48 hours, with or without the button having been sent', () =>
   const retry = store.requestApproval(sent.post.id); assert.equal(retry.status, 'pending');
 });
 
-test('withdrawn and unpublished copies cannot be approved; hold keeps the copy private', () => {
+test('withdrawn copies cannot be approved; hold keeps the copy private', () => {
   const w = reviewed(); store.withdraw(w.job.id);
   assert.equal(store.getPost(w.post.id).status, 'withdrawn'); assert.equal(press(w.approval).outcome, 'stale'); assert.equal(reader.listPublic().items.length, 0);
   assert.throws(() => store.editPost(w.post.id, { expectedRevision: 1, title: 'x' }), /거둔 글/);
@@ -196,4 +196,17 @@ test('interrupted jobs resume once and fail on the second interruption', () => {
   assert.deepEqual(store.recoverInterrupted(), [{ id: job.id, failed: false }]); assert.equal(store.getJob(job.id).state, 'queued');
   store.setState(job.id, 'drafting');
   assert.deepEqual(store.recoverInterrupted(), [{ id: job.id, failed: true }]); assert.equal(store.getJob(job.id).failure, 'interrupted');
+});
+
+test('a published post cannot be edited in place; widening it needs a take-down and a fresh approval', () => {
+  const { post, approval } = reviewed({ visibility: 'members' }); press(approval);
+  assert.throws(() => store.editPost(post.id, { expectedRevision: 1, visibility: 'public' }), e => e.status === 409 && /내린 뒤/.test(e.message));
+  assert.throws(() => store.editPost(post.id, { expectedRevision: 1, body: '몰래 바꾼 본문이에요 [1].' }), e => e.status === 409);
+  assert.equal(reader.getPublic(post.id, {}).restricted, true);
+  store.unpublish(post.id, '고치려고');
+  store.editPost(post.id, { expectedRevision: 1, visibility: 'public' });
+  assert.throws(() => store.republish(post.id), e => e.status === 409);
+  const fresh = store.requestApproval(post.id); store.claimNextApproval(); store.markSent(fresh.id, { chatId: '42', messageId: 55 });
+  assert.equal(press(fresh, { messageId: 55 }).outcome, 'published');
+  assert.equal(reader.getPublic(post.id).title, '제목');
 });

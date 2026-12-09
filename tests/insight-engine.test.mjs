@@ -15,7 +15,7 @@ const answer = (status, headers, body) => ({ status, headers, body: Readable.fro
 const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
 
 test('address and host classification covers private, loopback, link-local, metadata, CGNAT and mapped forms', () => {
-  for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.5.5', '192.168.1.1', '169.254.169.254', '100.64.1.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::', '::ffff:127.0.0.1', '::ffff:a00:1', 'fe80::1', 'fc00::1', 'fd12::1', 'ff02::1', '2001:db8::1', '64:ff9b::7f00:1', 'not-an-ip']) assert.equal(isBlockedAddress(ip), true, ip);
+  for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.5.5', '192.168.1.1', '169.254.169.254', '100.64.1.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::', '::ffff:127.0.0.1', '::ffff:a00:1', 'fe80::1', 'fc00::1', 'fd12::1', 'ff02::1', '2001:db8::1', '64:ff9b::7f00:1', '64:ff9b:1::1', '2001::1', '2001:0:4136:e378::1', '192.88.99.1', 'not-an-ip']) assert.equal(isBlockedAddress(ip), true, ip);
   for (const ip of ['93.184.216.34', '8.8.8.8', '2606:4700:4700::1111']) assert.equal(isBlockedAddress(ip), false, ip);
   for (const host of ['localhost', 'a.localhost', 'printer.local', 'starlightforge.duckdns.org', 'duckdns.org', '127.0.0.1', '[::1]', 'intranet', '10.1.1.1', 'nas.internal']) assert.equal(isBlockedHostname(host), true, host);
   assert.equal(isBlockedHostname('news.example.org'), false);

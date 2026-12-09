@@ -74,5 +74,6 @@ test('topics with blocked words are refused before anything is created or search
   const submitter = createInsightSubmitter({ store, leakGuard: createLeakGuard({ terms: () => ['비밀프로젝트'] }) });
   for (const text of ['모래게임즈 매출', 'ProjectP 출시', 'Project P', '모 래 게 임 즈', 'MORAEGAMES', '어드민 태스크', 'a@b.com 정리', '비밀 프로젝트 소개', '10.0.0.5 서버']) assert.equal(submitter.submit({ text, trigger: 'chat', requestKey: 'chat:abcd' }).ok, false, text);
   assert.equal(created, 0);
+  for (const text of ['BlindMaze2', 'ProjectP3', 'MoraeGames2026', 'blind maze 2 출시']) assert.equal(createLeakGuard().check(text).ok, false, text);
   assert.equal(createLeakGuard().check('스텔라와 니지카의 별빛공방 이야기, project plan').ok, true);
 });

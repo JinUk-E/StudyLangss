@@ -89,6 +89,14 @@ test('an approval request carries only the title, a preview link and the expiry,
   await tick(); assert.equal(sent('sendMessage').length, 1, 'no second send');
 });
 
+test('with no paired chat an approval request is left pending, not claimed', async () => {
+  store.createJob({ topicText: '대기', trigger: 'web', requestKey: 'web:nochat-key' });
+  const job = store.listJobs()[0], { approval } = store.saveReview(job.id, { title: 't', summary: 's', body: 'b [1].', tags: [], sources: [{ n: 1, title: 'x', url: 'https://alpha.example.org/', method: 'original' }] });
+  const unpaired = createTelegramAgent({ directory: join(dir, 'u'), keychain: { read: async () => 'token' }, upstream: {}, planner: {}, insights: { store, submitter: { submit() {} }, origin: ORIGIN }, api: async () => ({}) });
+  await unpaired.sendInsightApprovals();
+  assert.equal(store.getApproval(approval.id).status, 'pending');
+});
+
 test('a send that fails is marked failed and is not retried by itself', async () => {
   failSend = true;
   const { approval } = await pendingRequest('전송 실패');
