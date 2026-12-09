@@ -64,9 +64,22 @@ test('HTML error negotiation distinguishes navigation, JSON fetches, excluded me
   assert.equal(wantsErrorPage({ method: 'HEAD', headers: { accept: 'text/html' } }), true);
 });
 
+// AI 대화 첫 화면(/chat/)은 로그인 전·권한 없는 사람에게 오류 대신 고정 «접근 안내» 화면을 200으로 보여 준다(2026-11 접근 화면).
+// 안내 화면은 정적 HTML이고 대화 API는 그대로 401·403이다 — 아래 API 시험이 확인한다.
+const accessPage = app => app.page === '/chat/';
+const assertAccessPage = async (response, method = 'GET') => {
+  assert.equal(response.status, 200); assert.equal(response.redirected, false);
+  assert.match(response.headers.get('content-type'), /^text\/html/);
+  const html = await response.text();
+  if (method === 'HEAD') { assert.equal(html, ''); return; }
+  assert.match(html, /<title>AI 대화 · 별빛공방<\/title>/);
+  assert.doesNotMatch(html, /SECRET_SENTINEL|untrusted\.invalid|wrong-account|error-test-password/i);
+};
+
 test('browser authentication failures retain 401 challenge, use a fixed error page and never reflect credentials or query strings', async () => {
   for (const app of apps) for (const headers of [documentHeaders, { ...documentHeaders, Authorization: basic('wrong-account') }]) {
     const response = await call(app, app.page + '?next=https://untrusted.invalid/&password=SECRET_SENTINEL', { headers });
+    if (accessPage(app)) { await assertAccessPage(response); continue; }
     assert.equal(response.status, 401); assert.equal(response.redirected, false);
     assert.match(response.headers.get('www-authenticate'), /^Basic /);
     assert.match(response.headers.get('content-type'), /^text\/html/); assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -78,13 +91,15 @@ test('browser authentication failures retain 401 challenge, use a fixed error pa
 test('all applications render permission, missing-route and HEAD failures without redirecting or returning a success status', async () => {
   for (const app of apps) {
     const denied = await call(app, app.page, { user: app.denied });
-    assert.equal(denied.status, 403); assert.match(await denied.text(), /접근 권한을 확인/);
+    if (accessPage(app)) await assertAccessPage(denied);
+    else { assert.equal(denied.status, 403); assert.match(await denied.text(), /접근 권한을 확인/); }
     for (const path of ['/missing-page', '/lib/auth.mjs', '/data/auth.json', '/server.mjs']) {
       const missing = await call(app, path, { user: 'error-owner' });
       assert.equal(missing.status, 404); assert.match(missing.headers.get('content-type'), /text\/html/);
       const text = await missing.text(); assert.match(text, /페이지를 찾을 수 없어요/); assert.doesNotMatch(text, /createCredentials|loadAuth|scrypt|salt|node:|ENOENT/);
     }
     const head = await call(app, app.page, { method: 'HEAD' });
+    if (accessPage(app)) { await assertAccessPage(head, 'HEAD'); continue; }
     assert.equal(head.status, 401); assert.match(head.headers.get('content-type'), /text\/html/); assert.equal(await head.text(), '');
   }
 });
