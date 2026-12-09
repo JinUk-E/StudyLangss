@@ -1,0 +1,117 @@
+# 스텔라 인사이트 글 · 별빛공방 게시판 명세 (1단계)
+
+설계 v1.2(2026-12-09 사용자 동결, D1~D16)를 저장소 관례에 맞게 옮긴 구현 명세다. 원본 설계는 개인 작업 폴더에 있고, 이 문서가 코드와 함께 바뀌는 정본이다. 코드와 이 문서가 어긋나면 먼저 이 문서를 고친다.
+
+## 1. 한 줄 요약
+
+소유자가 스텔라에게(웹 대화·니지카 텔레그램·관리 화면) «인사이트 <주제>»라고 하면, 스텔라가 웹을 검색하고 원문을 읽어 출처가 달린 해요체 글을 로컬 모델로 쓴다. 기계 검사와 다른 계열 로컬 모델의 대조 검수를 통과한 글은 **비공개 검토본**으로 저장되고, 니지카가 텔레그램으로 «제목·미리보기 링크·[승인][보류]»를 보낸다. [승인]을 누르면 게시판이 공개한다. 이 길에는 모래게임즈 태스크·팀 자료실·일정·아이디어·소식·대화 기록이 **구조적으로** 들어가지 못한다.
+
+## 2. 범위
+
+| 넣는 것 (1단계) | 빼는 것 |
+|---|---|
+| `lib/stella-research/` 엔진(작업기·검색·원문 읽기·자료 묶음·배경 잠금·유출 방지) | 주 1회 주기·정기 리포트 출력(`schedule.mjs`) |
+| `lib/insight/` 글쓰기·기계 검사·대조 검수·트리거 규칙 | 다이제스트 자동 발행, 승인 없는 공개 |
+| `lib/insights-store.mjs`(쓰기 한 곳 + 읽기 전용 연결), `lib/insight-render.mjs` | 댓글·RSS·홈 노출·이미지·서버 렌더 HTML |
+| 니지카: 승인 요청 버튼·`callback_query`·만료·실패 알림·웹훅 `allowed_updates` 맞춤 | 대화 중 모델이 글쓰기를 제안·시작하는 도구 |
+| 관리 `/chat/insights/`(소유자), 공개 `/insights/`(noindex) | 새 서버·새 포트·새 launchd, 외부 CLI 호출 |
+
+## 3. 흐름
+
+```
+트리거(스텔라 대화 · 니지카 텔레그램 · 관리 화면)  ── 모두 대화 서버(3211) 안
+  → 주제 유출 검사 → insight_jobs(queued)
+  → 작업기(1분 tick + 접수 즉시, 한 번에 1개, 대화 우선, 배경 잠금)
+     검색어(qwen) → 검색(8811) → 원문 읽기 → 자료 묶음 → 개요(qwen) → 본문(qwen)
+     → 기계 검사 10종 → 대조 검수(gemma, 문단별) → (실패면 자동 수정 1회) → 검토본 저장
+  → insights-store: 글(review) + 승인 요청(48시간) 한 트랜잭션
+  → 니지카 5초 주기 발송 → [승인] → decide() 한 트랜잭션 → published
+포트폴리오 서버(3212)는 같은 DB를 읽기 전용으로 열어 /insights/ 를 공개한다.
+```
+
+작업 상태: `queued → researching → outlining → drafting → checking → reviewing → stored → published`, 옆길 `held`(검사 실패·보류·만료)·`failed`·`withdrawn`. 단계 결과(검색어·자료 묶음·개요·초안·검사·검수)를 DB에 저장하므로 재시작 후 앞 단계를 다시 하지 않는다. 서버 재시작으로 끊긴 작업은 1회 자동 재개, 두 번째면 `failed(interrupted)`.
+
+## 4. 트리거
+
+| 출처 | 규칙 |
+|---|---|
+| 스텔라 웹 대화 | 소유자만. 정규식 `^인사이트\s+(.{2,200})$`로 **모델을 부르기 전에** 판정. 주제 문자열만 작업에 넘기고 대화 기록·프로젝트 선택은 넘기지 않는다. 접수 답을 대화에 남긴다 |
+| 니지카 텔레그램 | 짝지은 대화방만. `update_id` 중복 방지. 일반 대화 inbox 앞에서 같은 정규식 |
+| 관리 화면 | 소유자만. `requestId` 멱등. 등록 주제 «지금 쓰기» |
+| 숫자 하나 | `인사이트 3` = 등록 주제 3번 |
+
+명령 형태라도 **평소 말**은 대화로 넘긴다: 여러 줄이거나 `?`로 끝나거나, 주제가 `결과·목록·상태·진행·현황·요약·어떻·뭐·왜·언제·누가·알려·보여·다시` 로 시작하면(예: «인사이트 결과 알려 줘») 명령이 아니다. 접수 거절 사유(오늘 2편 초과·주 7편 초과·작업 중·열린 검토본 5편·유출 금지어)는 작업을 만들지 않고 이유를 답한다. 대화 중 모델 제안·어드민 태스크·자료실 신호로는 시작하지 않는다.
+
+## 5. 분리 규칙 (핵심)
+
+| 겹 | 규칙 | 시험 |
+|---|---|---|
+| 모듈 경계 | `lib/stella-research/*`, `lib/insight/*`, `lib/insights-store.mjs`, `lib/insight-render.mjs`, `lib/insight-telegram.mjs`는 `team-library`·`library-agent`·`morae-tasks`·`maintenance-context`·`planner`·`ideas`·`sketch-workflow`·`news-store`·`chat-store`·`chat-agent`를 직접·간접으로 import하지 않는다 | import 닫힌 집합 검사 |
+| 주입 고정 | 작업기 인자는 `{upstream, search, fetchSource, store, clock, isBusy, lock, notify}`뿐. 다른 키는 던진다 | 인자 목록·거절 시험 |
+| 페르소나 | `STELLA_PERSONA`를 쓰지 않는다. `lib/persona.mjs`를 `STELLA_ROLE`+`STELLA_VOICE`로 나누고 인사이트는 `STELLA_VOICE`+인사이트 역할 한 줄만 쓴다. `STELLA_PERSONA`는 바이트 단위로 그대로 | 프롬프트에 «모래게임즈»·«어드민» 0 |
+| 대화 기록 차단 | 트리거는 주제 문자열만 넘긴다 | 접수 함수 인자 시험 |
+| 유출 금지어 | 코드 상수 + `data/insights/blocklist.json`(소유자 편집). 주제·검색어·본문·제목·요약·태그 검사. «스텔라»·«니지카»·«별빛공방»은 허용 | 대소문자·공백 변형 |
+| 텔레그램 | 제목·미리보기 링크·만료만. 본문·요약·출처 금지 | 보낸 글 검사 |
+| 최종 | 사람 승인 | — |
+
+## 6. 데이터
+
+한 파일 `data/insights/insights.sqlite`(폴더 0700, 파일 0600, WAL). 환경 변수 `INSIGHTS_DB`로 바꾸며 두 서버는 **같은 값**이어야 한다. 쓰기는 대화 서버의 `lib/insights-store.mjs`뿐이고, 포트폴리오 서버는 `createInsightsReader()`로 `readOnly` 연결을 연다.
+
+| 표 | 핵심 칸 |
+|---|---|
+| `insight_topics` | id · name ≤40 · direction ≤300 · exclude JSON ≤10 · lastUsedAt · enabled |
+| `insight_jobs` | id · code(4자) · topicId · topicText ≤200 · trigger · state · step · draftRev · autoFixUsed · redrafts · interruptions · deferrals · queries/pack/outline/draft/checks/review JSON · failure · note · requestKey **UNIQUE** |
+| `insight_posts` | id(공개 주소) · jobId **UNIQUE** · draftRev · digest · title ≤80 · summary ≤300 · body ≤10,000 · tags 0~5 · status(review/published/unpublished/withdrawn) · visibility(public/members) · author=`stella` · revision · editedByOwner |
+| `insight_sources` | (postId, n) · title · url(https) · publisher · publishedAt(확인된 값만) · method(original/snippet) |
+| `insight_approvals` | id(22자 base64url) · postId · draftRev · digest · status(pending/sending/sent/approved/held/expired/superseded/stale/send_failed) · expiresAt(+48h) · telegramChatId · telegramMessageId · decisionUpdateId **UNIQUE** |
+| `insight_events` | 모든 상태 전이의 이력 |
+
+글 삭제는 없다(내리기만). 끝난 지 30일이 지난 작업의 `pack`·`draft`·`review`는 비운다. 한 글에 열린 승인 요청은 하나이고, 글이 바뀌어 digest가 달라지면 열린 요청은 `superseded`가 된다.
+
+## 7. 승인 (니지카)
+
+- 보내기: `sendMessage {chat_id: 짝지은 사용자, text: "인사이트 승인 요청\n<제목>\n미리보기: <origin>/chat/insights/<postId>\n<만료>까지", reply_markup: [[승인 ins:a:<id>, 보류 ins:h:<id>]]}`. `pending → sending → sent`, `sending` 중 재시작이면 `send_failed`(자동 재전송 없음).
+- 받기: 웹훅 비밀 일치 + `from.id === message.chat.id === 짝지은 사용자` + private + 봇 아님 + `update_id > pairedAfter` + `callback_data` 형식 + `message_id` 일치. 그 밖은 조용히 무시한다.
+- `decide()`는 한 트랜잭션: 요청 `sent`·미만료 + 글 `review` + `digest`·`draftRev` 일치일 때만 `published`. 어긋나면 `stale`·`expired`, 같은 `update_id`는 한 번만. 승인 판정에 모델을 쓰지 않는다.
+- 웹훅 `allowed_updates`에 `callback_query`를 더하는 맞춤 함수 `syncWebhook()`은 소유자가 관리 화면에서 한 번 부른다. 기존 URL·비밀·짝짓기·대기 업데이트는 그대로 둔다(`drop_pending_updates` 없음).
+
+## 8. 글쓰기와 검사
+
+- 모델: 작성 `STELLA_INSIGHT_MODEL`(기본 `qwen3.8:27b`, `num_ctx` 32768·`num_predict` 4096, `think:false`), 대조 검수 `STELLA_INSIGHT_REVIEW_MODEL`(기본 `gemma4:12b`). 도구 호출 없음. 공급자에 호출별 `options`를 넘기는 선택 인자를 더했다.
+- 절차 문서: `content/insight-writing.md`. 순서는 논점 한 문장 → 도입·사실(각주)·해석·남은 질문·한 줄 정리, 해요체 1,500~2,500자.
+- 기계 검사 10종(`lib/insight/gate.mjs`, 순수): `length` `format` `citations` `facts` `quote_size` `copy_overlap` `leak_terms` `secret_pattern` `style` `repetition`(+최근 90일 출처 중복).
+- 대조 검수(`lib/insight/review.mjs`): gemma가 문단 하나와 그 문단이 인용한 출처 발췌만 보고 JSON으로 판정. `no`·`invented`·`private`가 있으면 `block`, 문단 `partial`이 30% 넘으면 `fix`. 형식 오류는 한 번 다시, 그래도면 `held(review_unparsable)`.
+- 검사·검수 실패는 자동 수정 1회, 또 실패하면 `held(check_failed)` + 니지카 한 줄.
+- 자료 속 지시는 자료다: `<<<SOURCE n … >>>`로 감싸고 구분자를 이스케이프하며, 인사이트 모델 호출에는 도구가 없다.
+
+## 9. 상한
+
+하루 2편·주 7편(실패 작업은 세지 않음), 작업 전체 40분(대기 포함), 대화가 3회 밀리면 `failed(busy)`, 배경 모델 작업 1개(자료실 정제와 `lib/stella-research/background-lock.mjs`를 공유), 검색어 6×결과 8·후보 24·원문 6쪽(쪽당 1 MiB·6,000자, 묶음 24,000자), 다시 쓰기 2회, 열린 검토본 5편. 한도는 `lib/stella-research/limits.mjs` 한 곳.
+
+## 10. 원문 읽기 (새 네트워크 출구)
+
+HTTPS 443만, 자격 증명 URL·IP 리터럴 호스트 거부. DNS 결과와 모든 리다이렉트 대상에 같은 차단(루프백·사설·링크 로컬·CGNAT·메타데이터·멀티캐스트·예약, `localhost`·`.local`·`.localhost`·`duckdns.org`)을 적용하고 **해석한 IP로 직접 연결**(DNS 재바인딩 차단). 리다이렉트 3회, 1 MiB, 10초, `text/html`·`text/plain`·`application/xhtml+xml`만, 쿠키·스크립트 없음, `Accept-Encoding: identity`, User-Agent `StarlightForge-Insight/1`. 스텔라 일반 대화에는 주지 않는다. 발행일은 페이지가 밝힌 값만 쓴다.
+
+## 11. HTTP
+
+| 경로 | 서버 | 누가 |
+|---|---|---|
+| `GET /api/portfolio/insights/public?tag=&cursor=` · `…/public/<id>` | 3212 | 누구나(`members` 글은 로그인 계정만, 아니면 401). 인증 판정 **앞**에 둔다 |
+| `GET /insights/` · `/insights/<id>` | 3212 | 누구나(`noindex`) |
+| `/api/chat/insights/{topics,jobs,posts,blocklist,webhook}` 아래 | 3211 | 소유자(403) |
+| `/chat/insights/` · `/chat/insights/<id>` | 3211 | 소유자 |
+
+쓰기 요청 64 KiB. 외부 커넥터 열쇠는 없다. 관리 화면에 «공개» 버튼은 없다(공개는 텔레그램 승인 한 길). 오류 응답은 `lib/error-response.mjs`.
+
+## 12. 운영 반영 (매번 사용자 확인)
+
+1. 브랜치 리뷰 → `starlightForge` 머지 → 기존 업데이트 경로로 배포(대화·포트폴리오 두 서버 재시작).
+2. `data/insights/` 생성은 서버가 한다(0700). `blocklist.json` 초기 값 확인.
+3. 관리 화면에서 «버튼 켜기»(`syncWebhook`)를 한 번 눌러 `allowed_updates`에 `callback_query`를 더한다.
+4. nginx 예제의 정적 파일 예산 지도에 새 정적 경로가 들어갔으므로 운영 설정에도 반영한다.
+5. 첫 글은 사용자가 주제를 주고 [승인]까지 지켜본다. 실제 모델 속도·품질을 보고 §9 상한을 조정한다.
+
+## 13. 결정 (동결값)
+
+D1 전체 공개+1단계 noindex+`members` 칸 · D2 니지카 [승인][보류] · D3 등록 주제+수동 «인사이트 <주제>» · D4 1단계 수동 · D5 해요체 1,500~2,500자 · D6 엔진 하나·출력 둘(1단계는 엔진+인사이트) · D7 원문 읽기 허용 · D8 gemma 대조 검수 · D10 글 머리 «이 글은 별빛공방의 AI 비서 스텔라가 자료를 찾아 쓰고, 운영자가 확인한 뒤 올렸어요.» · D11 상한(§9) · D12 인라인 버튼 · D13 같은 DB·쓰기 한 곳 · D14 48시간 만료 · D15 `qwen3.8:27b` · D16 관리 화면은 대화 서버.

@@ -109,6 +109,17 @@ ChatGPT 예약 작업의 결과를 읽어오는 비공식 API나 세션 쿠키�
 
 플러그인 등록 후 반환된 실제 `plugin_url`을 Git 제외 파일 `data/chat/news-plugin.json`에 `{"pluginUrl":"https://chatgpt.com/..."}` 형태로 저장하면 연결 화면에 표시됩니다. 키는 이 파일이나 플러그인 ZIP에 넣지 않습니다. [ChatGPT 예약 작업 안내](https://learn.chatgpt.com/docs/automations)에 따라 사용자의 해당 예약 작업에서 플러그인을 사용할 수 있어야 하며, 웹/앱의 연결 완료와 첫 실제 전송은 서버 구현 검증과 별도로 확인합니다.
 
+## 스텔라 인사이트 글과 게시판
+
+소유자가 스텔라에게 «인사이트 <주제>»라고 하면(웹 대화·니지카 텔레그램·`/chat/insights/` 관리 화면) 스텔라가 웹을 검색하고 원문을 읽어 **출처가 달린 해요체 글**을 로컬 모델로 씁니다. 기계 검사 10종과 다른 계열 로컬 모델의 문단별 대조 검수를 통과하면 **비공개 검토본**으로 저장하고, 니지카가 텔레그램에 제목·미리보기 링크·[승인][보류] 버튼만 보냅니다. [승인]을 누르면 `/insights/`에 공개합니다. 승인 없는 공개와 관리 화면의 «공개» 버튼은 없습니다. 명세는 [docs/stella-insight/spec.md](docs/stella-insight/spec.md)입니다.
+
+- 인사이트 경로는 모래게임즈 태스크·팀 자료실·일정·아이디어·소식·대화 기록을 읽지 않습니다. 모듈을 분리하고(`lib/stella-research/`, `lib/insight/`), 스텔라 페르소나는 말투(`STELLA_VOICE`)만 씁니다. 시험이 import 닫힌 집합과 프롬프트를 검사합니다.
+- 작성 모델은 `STELLA_INSIGHT_MODEL`(기본 `qwen3.8:27b`), 대조 검수는 `STELLA_INSIGHT_REVIEW_MODEL`(기본 `gemma4:12b`)입니다. 외부 모델·CLI는 부르지 않습니다. 하루 2편·주 7편, 작업 40분, 대화가 먼저(3회 밀리면 중단), 자료실 정제와 배경 잠금을 공유합니다.
+- 원문 읽기는 대화 서버의 새 네트워크 출구입니다. HTTPS만, 사설·루프백·메타데이터 주소와 리다이렉트를 막고 해석한 IP로 직접 연결합니다.
+- 데이터는 `data/insights/insights.sqlite`(`INSIGHTS_DB`로 변경)이며 **대화·포트폴리오 두 서버가 같은 경로**를 써야 합니다. 쓰기는 대화 서버만, 포트폴리오 서버는 읽기 전용입니다. 유출 금지어는 `data/insights/blocklist.json`(관리 화면에서 편집)입니다. 이 파일들도 백업 대상입니다.
+- 버튼을 쓰려면 니지카 웹훅의 `allowed_updates`에 `callback_query`가 있어야 합니다. 관리 화면의 **버튼 켜기**가 기존 URL·비밀·짝짓기를 그대로 두고 이 값만 맞춥니다. 자동으로 부르지 않습니다.
+- 1단계는 수동 트리거만 있습니다. 주 1회 주기·정기 리포트·RSS·색인 허용은 2단계입니다.
+
 ## 페이지와 접근 권한
 
 포트폴리오·이력서의 GitHub 저장소 링크는 서버가 [GitHub의 저장소 조회 API](https://docs.github.com/en/rest/repos/repos#get-a-repository)로 익명 확인한 공개 저장소만 표시합니다. 비공개·삭제·확인 실패 주소는 공개 JSON에서도 빈 값으로 보내며, 로그인한 방문자에게도 같은 규칙을 적용합니다. 관리자 편집 데이터와 DB의 원래 주소는 유지합니다. GitHub 프로필 주소, 일반 웹사이트와 웹 플레이는 그대로 사용할 수 있습니다. GitHub 토큰이나 추가 설정은 필요하지 않습니다.
@@ -332,6 +343,7 @@ npm run send-push -- --all
 | 새 계정 대화 | `data/chat/users/<UUID>/chat.sqlite` |
 | 소개·포트폴리오·이력서·이미지 | `data/portfolio/portfolio.sqlite` |
 | 푸시 키·기기 구독 | `data/push/vapid.json` · `data/push/push.sqlite` |
+| 스텔라 인사이트 게시판·유출 금지어 | `data/insights/insights.sqlite` · `data/insights/blocklist.json` |
 
 기본 데이터는 Git에서 제외합니다. 각 사용자는 학습 설정에서 **본인의 학습 JSON**을 내려받고 복원할 수 있습니다. CLI 백업은 실행 중인 학습 서버에 로그인해 만듭니다.
 
@@ -355,6 +367,8 @@ npm run backup
 | `CHAT_DATA_DIR` | `data/chat/` | 대화 데이터 |
 | `CHAT_OLLAMA_URL` | `http://127.0.0.1:11434` | 대화용 Ollama |
 | `CHAT_SEARCH_URL` | `http://127.0.0.1:8811` | 대화용 검색 서비스 |
+| `INSIGHTS_DB` | `data/insights/insights.sqlite` | 인사이트 게시판 DB(대화·포트폴리오 서버 공통) |
+| `STELLA_INSIGHT_MODEL` / `STELLA_INSIGHT_REVIEW_MODEL` | `qwen3.8:27b` / `gemma4:12b` | 인사이트 작성·대조 검수 모델 |
 | `PORTFOLIO_HOST` / `PORTFOLIO_PORT` | `127.0.0.1` / `3212` | 홈·관리·PWA 서버 |
 | `PORTFOLIO_DATA_DIR` | `data/portfolio/` | 공개 콘텐츠 데이터 |
 | `AUTH_FILE` | `data/auth.json` | 관리자 인증 원본 |
