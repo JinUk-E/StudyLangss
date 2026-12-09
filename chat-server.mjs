@@ -1,3 +1,4 @@
+import './lib/network-defaults.mjs';
 import { createIdeas } from './lib/ideas.mjs';
 import { readMoraeTasks } from './lib/morae-tasks.mjs';
 import { createYuhwaClient, createYuhwaKeychain } from './lib/yuhwa-client.mjs';

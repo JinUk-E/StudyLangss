@@ -1,3 +1,4 @@
+import './lib/network-defaults.mjs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
