@@ -6,7 +6,7 @@ export function mountLibrary(api,{newChat,setPrompt,notice,openThread}) {
   const report=message=>{note.textContent=message;};
   const query=extras=>new URLSearchParams({project,...extras});
   async function refresh() {
-    const data=await api('/library');available=data.connected;select.replaceChildren(new Option('개인 비서',''));
+    const data=await api('/library');available=data.connected;select.replaceChildren(new Option('일반 대화',''));
     for(const p of data.projects)select.add(new Option(p.name,p.id));select.value=project||'';
     $('#library-controls').hidden=false;
     $('#library-state').textContent=available?`자료실 연결됨 · 공유 전송 대기 ${data.status.ahead??'?'}건`:'자료실 연결 설정이 필요합니다.';
@@ -16,6 +16,8 @@ export function mountLibrary(api,{newChat,setPrompt,notice,openThread}) {
     if(failed)$('#library-state').textContent+=` · 최근 실패 ${last.failed?.length||0}건${last.error?' · 동기화 또는 실행 오류':''}`;
     if(data.health)$('#library-state').textContent+=` · 최근 점검 ${new Date(data.health.checkedAt).toLocaleString('ko-KR')}`;
   }
+  $('#project-dashboard-close').onclick=()=>$('#project-dashboard').close();
+  $('#open-project-dashboard').onclick=async()=>{const view=$('#project-dashboard'),root=$('#project-dashboard-items'),status=$('#project-dashboard-status');view.showModal();status.textContent='프로젝트 기록을 확인하고 있어요…';root.replaceChildren();try{const data=await api('/project-dashboard');status.textContent=!data.connected?'자료실 연결이 필요해요.':`${data.total}개 프로젝트의 기록${data.truncated?' 중 일부':''} · 읽지 못한 프로젝트 ${data.failed.length}개`;const team=data.teamTasks;const section=el('section');section.className='library-document';section.append(el('h3','모래게임즈 태스크'));if(!team?.available)section.append(el('p','태스크 상태를 불러오지 못했어요.'));else {const when=new Date(team.generatedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'});section.append(el('p',`기준 ${when} · ${team.stale?'오래된 스냅샷 · 현재 상태 확인 필요':'확인된 스냅샷'} · 미완료 ${team.total}건${team.truncated?' · 일부 표시':''}`));for(const task of team.items){const label={todo:'시작 전',in_progress:'진행 중',blocked:'막힘'}[task.status]||task.status;section.append(el('p',`${task.project} · ${label} · ${task.title}${task.dueDate?' · 마감 '+task.dueDate:''}${task.assignee?' · 담당 '+task.assignee:''}`));}if(!team.items.length)section.append(el('p',team.stale?'오래된 기록에는 태스크가 없어요. 현재 작업이 없는 뜻은 아니에요.':'스냅샷에 미완료 태스크가 없어요.'));}root.append(section);for(const source of data.sources){const card=el('article');card.className='library-document';const h=el('h3',source.project),path=el('small',source.path),body=el('pre',source.text),button=el('button','스텔라와 이 프로젝트 살펴보기');button.type='button';button.onclick=async()=>{view.close();select.value=source.project;select.dispatchEvent(new Event('change'));setPrompt('최근 타임라인을 근거로 진행 상황과 확인할 다음 작업을 정리해 줘. 완료 여부가 불확실하면 구분해 줘.');};card.append(h,path,body,button);root.append(card);}}catch(e){status.textContent=e.message;}};
   async function drafts() {
     if(!project)return;const id=++request,{drafts:items}=await api('/library/drafts?'+query());if(id!==request)return;
     result.replaceChildren();
@@ -39,7 +41,7 @@ export function mountLibrary(api,{newChat,setPrompt,notice,openThread}) {
   }
   async function notices(open=false) {const {notices}=await api('/notices');const latest=notices[0];let seen='';try{seen=localStorage.getItem('starlight.library.noticeSeen')||'';}catch{}$('#stella-notices').textContent=latest&&latest.updatedAt!==seen?'스텔라 공지 · 새 소식':'스텔라 공지';if(open){if(latest){await openThread(latest.id);try{localStorage.setItem('starlight.library.noticeSeen',latest.updatedAt);}catch{}$('#stella-notices').textContent='스텔라 공지';}else notice('아직 공지가 없어요. 정제 결과는 이곳에 남길게요.');}else if(lastNotice!==null&&latest?.updatedAt!==lastNotice)notice('스텔라의 새 자료실 정제 공지가 도착했어요.');lastNotice=latest?.updatedAt||'';}
   $('#stella-notices').onclick=()=>notices(true).catch(e=>notice(e.message));
-  select.onchange=()=>{project=select.value||null;newChat();notice(project?`${project} 전용 대화예요. 자료는 이 프로젝트 안에서만 찾아요.`:'개인 비서 대화예요.');};
+  select.onchange=()=>{project=select.value||null;newChat();notice(project?`${project} 전용 대화예요. 자료는 이 프로젝트 안에서만 찾아요.`:'일반 대화예요.');};
   $('#open-library').onclick=()=>open().catch(e=>notice(e.message));$('#close-library').onclick=()=>dialog.close();
   $('#library-drafts').onclick=()=>drafts().catch(e=>report(e.message));
   $('#library-brief').onclick=()=>{if(!project){notice('먼저 자료실 프로젝트를 선택해 주세요.');return;}setPrompt('선택한 프로젝트의 최근 타임라인과 공유 자료를 읽고, 진행 상황·미해결 사항·다음 할 일을 근거 경로와 함께 브리핑해 줘.');};

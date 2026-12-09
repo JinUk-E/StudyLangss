@@ -28,7 +28,7 @@ async function start(script) {
       ...process.env, AUTH_FILE: join(directory, 'auth.json'), AUTH_USERS_FILE: join(directory, 'accounts.sqlite'),
       DATA_DIR: join(directory, 'study'), CHAT_DATA_DIR: join(directory, 'chat'),
       PORT: '0', HOST: '127.0.0.1', CHAT_PORT: '0', CHAT_HOST: '127.0.0.1',
-      CHAT_OLLAMA_URL: upstreamUrl, CHAT_SEARCH_URL: upstreamUrl
+      CHAT_OLLAMA_URL: upstreamUrl, CHAT_SEARCH_URL: upstreamUrl, STELLA_CHAT_MODEL: 'test-model'
     }, stdio: ['ignore', 'pipe', 'pipe']
   });
   children.add(child);
@@ -174,6 +174,8 @@ test('chat thread identifiers and histories cannot cross users and survive both 
   assert.equal((await data(chat.base, 'alice', '/api/chat/threads')).threads.length, 0);
   assert.equal((await call(chat.base, 'bob', `/api/chat/threads/${ownerThread.id}`)).status, 404);
   const created = await call(chat.base, 'alice', '/api/chat/threads', 'POST', { model: 'test-model', userId: 'owner' });
+  assert.equal((await call(chat.base, 'alice', '/api/chat/telegram/token')).status, 403);
+  assert.equal((await call(chat.base, 'alice', '/api/chat/telegram/token', 'POST', { token: '123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi' })).status, 403);
   assert.equal(created.status, 201); const thread = (await created.json()).thread;
   const answer = await call(chat.base, 'alice', `/api/chat/threads/${thread.id}/messages`, 'POST', { content: '나의 대화', model: 'test-model', userId: 'owner' });
   assert.equal(answer.status, 200); assert.match(await answer.text(), /"type":"done"/);
@@ -209,7 +211,8 @@ test('capability revocation gates assets and APIs across live servers and cancel
   const events = await ended;
   assert.ok(Date.now() - began < 5000, 'revocation must stop generation within five seconds');
   assert.ok(slowClosed); assert.match(events, /"type":"error"/); assert.ok(!events.includes('"type":"done"'));
-  for (const path of ['/chat/', '/chat/app.js', '/api/chat/threads', '/api/chat/models']) assert.equal((await call(chat.base, 'bob', path)).status, 403, path);
+  const unavailable=await call(chat.base,'bob','/chat/');assert.equal(unavailable.status,200);assert.match(await unavailable.text(),/관리자에게 문의/);
+  for (const path of ['/chat/app.js', '/api/chat/threads', '/api/chat/models']) assert.equal((await call(chat.base, 'bob', path)).status, 403, path);
   assert.equal((await call(study.base, 'bob', '/api/state')).status, 200);
   await accounts.update(bob.id, { enabled: false });
   assert.equal((await call(study.base, 'bob', '/api/state')).status, 401);

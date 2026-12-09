@@ -17,11 +17,12 @@ class Element {
   insertBefore(child, next) { child.parent = this; const position = this.children.indexOf(next); this.children.splice(position < 0 ? this.children.length : position, 0, child); }
   replaceChildren(...children) { this.children = []; this.append(...children); }
   setAttribute(name, value) { this.attributes[name] = value; }
+  removeAttribute(name) { delete this.attributes[name]; }
   get nextSibling() { return this.parent?.children[this.parent.children.indexOf(this) + 1] || null; }
   set innerHTML(html) {
     if (!html.includes('global-brand')) return;
     const brand = new Element('a'); brand.className = 'global-brand'; this.append(brand);
-    for (const section of ['home', 'chat', 'study']) { const anchor = new Element('a'); anchor.dataset.sectionTab = section; this.append(anchor); }
+    for (const section of ['home', 'chat', 'study', 'news', 'manage']) { const anchor = new Element('a'); anchor.dataset.sectionTab = section; anchor.hidden = ['news','manage'].includes(section); this.append(anchor); }
     for (const className of ['account-identity', 'account-entry', 'keep-login']) { const node = new Element('span'); node.className = className; this.append(node); }
     const name = new Element('span'); name.attributes['data-site-name'] = ''; this.append(name);
   }
@@ -68,6 +69,14 @@ test('repeated home brand clicks retain the shell without reloading or repeating
   assert.ok(p.links().includes('/portfolio/'));
 });
 
+test('guest can see AI entry while management remains hidden', async () => {
+  const p=page();await settle();
+  assert.equal(p.top.querySelector('[data-section-tab="chat"]').hidden,false);
+  assert.equal(p.top.querySelector('[data-section-tab="manage"]').hidden,true);
+  assert.ok(p.links().includes('/portfolio/'));assert.ok(p.links().includes('/resume/'));
+  assert.ok(!p.links().includes('/app/'));
+});
+
 test('brand still navigates from other pages, clears URL state, and supports new tabs', async () => {
   for (const options of [{ pathname: '/portfolio/' }, { pathname: '/chat/' }, { pathname: '/admin/' }, { search: '?preview=1' }, { hash: '#work' }]) {
     const p = page(options); await settle(); assert.equal(p.clickBrand(), false); assert.equal(p.scrolls.length, 0);
@@ -84,7 +93,10 @@ test('private chat verifies me and stores only the area; public home restores se
   assert.deepEqual(chat.requests.filter(item => item.path !== '/api/portfolio/public').map(item => item.path), ['/api/chat/me','/api/portfolio/session']);
   const home = page({ storage, respond: path => ({ user: path === '/api/chat/session' ? owner : null }) }); await settle();
   assert.equal(home.body.dataset.accountRole, 'admin'); assert.equal(home.body.dataset.accountChat, 'true'); assert.equal(home.body.dataset.accountStudy, 'true');
-  assert.ok(home.links().includes('/admin/')); assert.ok(home.links().includes('/accounts/')); assert.ok(home.links().includes('/admin/system/'));
+  assert.equal(home.top.querySelector('[data-section-tab="manage"]').hidden, false);
+  assert.ok(!home.links().includes('/admin/')); assert.ok(!home.links().includes('/accounts/')); assert.ok(!home.links().includes('/admin/system/'));
+  const manage=page({pathname:'/admin/',respond:path=>({user:path==='/api/portfolio/me'?owner:null})});await settle();
+  assert.ok(manage.links().includes('/admin/'));assert.ok(manage.links().includes('/accounts/'));assert.ok(manage.links().includes('/admin/system/'));assert.ok(manage.links().includes('/app/'));
   const lookups = home.requests.filter(item => item.path !== '/api/portfolio/public'); assert.equal(lookups[0].path, '/api/chat/session'); assert.equal(lookups.length, 4);
   for (const item of lookups) { assert.equal(item.credentials, 'same-origin'); assert.equal(item.cache, 'no-store'); }
   assert.equal(home.timers.size, 0);

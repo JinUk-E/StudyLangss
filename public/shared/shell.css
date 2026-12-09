@@ -119,7 +119,7 @@ body[data-section=chat] .speech-buttons button{min-height:36px;border-radius:10p
 body[data-section=chat] .speech-buttons select{min-height:36px;border-radius:10px}
 /* Permission visibility must remain independent of the visual layout. */
 body:not([data-account-role=admin]) a[href^="/admin"],body:not([data-account-role=admin]) a[href^="/accounts"],body:not([data-account-role=admin]) [data-admin-only]{display:none!important}
-body:not([data-account-study=true]) [data-section-tab=study],body:not([data-account-chat=true]) [data-section-tab=chat]{display:none!important}
+body:not([data-account-study=true]) [data-section-tab=study]{display:none!important}
 @media(max-width:1050px){
   :root{--sidebar-width:208px}
   .global-header{padding:0 24px;gap:22px}.global-brand{min-width:152px;font-size:17px}.global-tabs a{padding:0 15px}.account-summary{max-width:210px;font-size:11px}
@@ -166,6 +166,7 @@ body:not([data-account-study=true]) [data-section-tab=study],body:not([data-acco
   body[data-section=chat] .compose-area{padding:0 14px calc(12px + env(safe-area-inset-bottom))}
   body[data-section=chat] #prompt{font-size:16px}
 }
+@media(max-width:430px){.global-header{gap:5px}.global-brand{max-width:90px;overflow:hidden}.global-brand>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.global-tabs{min-width:0;overflow-x:auto}.global-tabs a{padding:0 7px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media print{.global-header,.section-sidebar,.sidebar,#sidebar,.no-print{display:none!important}body[data-section=home]{padding:0;background:white}body[data-section=home] main{width:100%;max-width:none;min-height:0;margin:0;padding:0}a{color:inherit}}
 

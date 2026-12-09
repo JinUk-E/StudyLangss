@@ -218,6 +218,7 @@ async function submit(event) {
   }
 }
 
+import('./ideas.js').then(({ mountIdeas }) => mountIdeas(api)).catch(() => { const button=$('#open-ideas'); if (button) button.hidden=true; });
 const planner = mountPlanner(api, text => { if (state.busy) return; $('#prompt').value = text; $('#web-search').checked = false; setBusy(false); $('#prompt').focus(); });
 const settingsToggle = $('#chat-settings-toggle'), settingsPanel = $('#chat-settings');
 function setSettings(open) { settingsPanel.dataset.expanded = String(open); settingsToggle.setAttribute('aria-expanded', String(open)); }
@@ -225,6 +226,32 @@ settingsToggle.addEventListener('click', () => setSettings(settingsPanel.dataset
 document.addEventListener('click', event => { if (settingsPanel.dataset.expanded === 'true' && !event.target.closest('#chat-settings, #chat-settings-toggle')) setSettings(false); });
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && settingsPanel.dataset.expanded === 'true') { setSettings(false); settingsToggle.focus(); } });
 const library = mountLibrary(api, {newChat,notice,openThread,setPrompt:text=>{if(state.busy)return;$('#prompt').value=text;$('#web-search').checked=false;setBusy(false);$('#prompt').focus();}});
+const telegramDialog = $('#telegram-dialog'), telegramToken = $('#telegram-token'), telegramStatus = $('#telegram-status');
+$('#open-telegram').onclick = async () => {
+  telegramToken.value = ''; telegramStatus.textContent = '키체인 상태를 확인하고 있어요…'; telegramDialog.showModal();
+  try { const brief=await api('/personal-brief/settings');$('#nijika-morning').checked=brief.morning;$('#nijika-evening').checked=brief.evening;const result = await api('/telegram/token'); telegramStatus.textContent = result.paired ? `텔레그램 계정이 연결되어 있어요.${result.notifications?.unknown ? ` 전송 여부를 확인하지 못한 소식 ${result.notifications.unknown}건이 있어요. 소식함을 확인해 주세요.` : ''}${result.notifications?.queued ? ` 전송 대기 ${result.notifications.queued}건.` : ''}` : result.configured ? '토큰이 저장되어 있어요. 연결하기를 눌러 계정을 인증해 주세요.' : '아직 토큰이 저장되지 않았어요.'; }
+  catch (error) { telegramStatus.textContent = error.message; }
+};
+$('#nijika-brief-save').onclick=async()=>{try{await api('/personal-brief/settings',{method:'PUT',body:JSON.stringify({morning:$('#nijika-morning').checked,evening:$('#nijika-evening').checked})});$('#nijika-brief-status').textContent='브리핑 설정을 저장했어요.';}catch(e){$('#nijika-brief-status').textContent=e.message;}};
+$('#close-telegram').onclick = () => telegramDialog.close();
+telegramDialog.addEventListener('close', () => { telegramToken.value = ''; });
+$('#connect-telegram').onclick = async () => {
+  const button = $('#connect-telegram'), pairing = $('#telegram-pairing'); button.disabled = true; pairing.hidden = true;
+  telegramStatus.textContent = '봇과 웹훅을 확인하고 있어요…';
+  try {
+    const result = await api('/telegram/connect', { method:'POST', body:'{}' });
+    pairing.replaceChildren(document.createTextNode(`텔레그램에서 @${result.bot}에게 /start ${result.code} 를 보내 주세요. 코드는 10분 동안 유효해요.`)); pairing.hidden = false;
+    telegramStatus.textContent = '웹훅이 등록됐어요. 텔레그램에서 본인 계정을 인증해 주세요.';
+  } catch (error) { telegramStatus.textContent = error.message; }
+  finally { button.disabled = false; }
+};
+$('#telegram-form').onsubmit = async event => {
+  event.preventDefault(); const token = telegramToken.value.trim(); telegramToken.value = '';
+  $('#save-telegram').disabled = true; telegramStatus.textContent = 'Mac 키체인에 저장하고 있어요…';
+  try { await api('/telegram/token', { method: 'POST', body: JSON.stringify({ token }) }); telegramStatus.textContent = '토큰을 저장했어요. 연결하기를 눌러 인증해 주세요.'; }
+  catch (error) { telegramStatus.textContent = error.message; }
+  finally { $('#save-telegram').disabled = false; }
+};
 $('#composer').onsubmit = submit;
 $('#prompt').oninput = () => { $('#prompt').style.height = 'auto'; $('#prompt').style.height = `${Math.min(160, $('#prompt').scrollHeight)}px`; setBusy(state.busy); };
 $('#prompt').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#composer').requestSubmit(); } };
@@ -247,7 +274,7 @@ document.querySelectorAll('[data-prompt]').forEach(button => { button.onclick = 
   if (button.dataset.search) { $('#web-search').checked = true; preference.set('search', 'true'); }
   setBusy(false); $('#prompt').focus();
 }; });
-try { const { user } = await api('/me'); preferenceNamespace = user.id === 'owner' ? 'starlight' : `starlight.users.${user.id}`; await library.init(user); }
+try { const { user } = await api('/me'); preferenceNamespace = user.id === 'owner' ? 'starlight' : `starlight.users.${user.id}`; $('#telegram-controls').hidden = user.id !== 'owner'; await library.init(user); }
 catch (error) { notice(error.message); }
 $('#web-search').checked = preference.get('search') === 'true';
 await loadModels();

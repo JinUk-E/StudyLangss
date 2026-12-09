@@ -49,7 +49,7 @@ before(async () => {
   }).listen(0, '127.0.0.1');
   await once(upstream, 'listening');
   const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
-  child = spawn(process.execPath, ['chat-server.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, CHAT_PORT: '0', CHAT_HOST: '127.0.0.1', CHAT_DATA_DIR: directory, AUTH_FILE: join(directory, 'auth.json'), AUTH_USERS_FILE: join(directory, 'accounts.sqlite'), CHAT_OLLAMA_URL: upstreamUrl, CHAT_SEARCH_URL: upstreamUrl }, stdio: ['ignore', 'pipe', 'pipe'] });
+  child = spawn(process.execPath, ['chat-server.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, STELLA_CHAT_MODEL: 'test-model', CHAT_PORT: '0', CHAT_HOST: '127.0.0.1', CHAT_DATA_DIR: directory, AUTH_FILE: join(directory, 'auth.json'), AUTH_USERS_FILE: join(directory, 'accounts.sqlite'), CHAT_OLLAMA_URL: upstreamUrl, CHAT_SEARCH_URL: upstreamUrl }, stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('Chat startup timeout')), 10000);
     child.once('exit', code => { clearTimeout(timeout); reject(new Error(`Chat exited ${code}`)); });
@@ -69,9 +69,11 @@ const send = async (id, content, search = false) => {
 };
 
 test('chat page, history, and generation all require authentication; origin and routes are restricted', async () => {
-  for (const path of ['/chat/', '/chat/app.js', '/chat/styles.css', '/api/chat/models', '/api/chat/threads', '/api/chat/health']) {
+  for (const path of ['/chat/app.js', '/chat/styles.css', '/api/chat/models', '/api/chat/threads', '/api/chat/health']) {
     assert.equal((await fetch(base + path)).status, 401, path);
   }
+  const publicPage=await fetch(base+'/chat/');assert.equal(publicPage.status,200);assert.match(await publicPage.text(),/관리자에게 문의/);
+  assert.equal((await fetch(base+'/chat/access.js')).status,200);
   assert.equal((await fetch(base + '/api/chat/threads', { method: 'POST' })).status, 401);
   assert.equal((await api('/api/chat/threads', { method: 'POST', headers: { Origin: 'https://evil.example' }, body: JSON.stringify({ model: 'test-model' }) })).status, 403);
   assert.equal((await api('/api/chat/threads', { method: 'POST', body: '{broken' })).status, 400);
@@ -109,14 +111,24 @@ test('streaming, search citations, conversation persistence and deletion work wi
   assert.equal((await api(`/api/chat/threads/${id}`)).status, 404);
 });
 
-test('failed search is explicit; truncated generation is saved as an error; unknown models are rejected', async () => {
+test('Stella uses the configured model even when a client submits another model', async () => {
+  const created = await api('/api/chat/threads', { method: 'POST', body: JSON.stringify({ model: 'other-model' }) });
+  assert.equal(created.status, 201);
+  const thread = (await created.json()).thread;
+  assert.equal(thread.model, 'test-model');
+  const result = await api(`/api/chat/threads/${thread.id}/messages`, { method: 'POST', body: JSON.stringify({ content: '고정 모델 확인', model: 'other-model' }) });
+  assert.equal(result.status, 200);
+  await result.text();
+  assert.equal(lastPayload.model, 'test-model');
+});
+
+test('failed search is explicit and truncated generation is saved as an error', async () => {
   const id = await create();
   const result = await send(id, 'search-fail', true);
   assert.ok(result.events.some(e => e.type === 'warning')); assert.ok(result.events.some(e => e.type === 'done'));
   assert.match(lastPayload.messages[0].content, /웹 검색 근거가 없습니다/);
   const broken = await send(id, 'broken'); assert.ok(broken.events.some(e => e.type === 'error')); assert.ok(!broken.events.some(e => e.type === 'done'));
   const saved = await (await api(`/api/chat/threads/${id}`)).json(); assert.equal(saved.messages.at(-1).status, 'error');
-  assert.equal((await api(`/api/chat/threads/${id}/messages`, { method: 'POST', body: JSON.stringify({ content: 'hi', model: 'not-installed' }) })).status, 400);
 });
 
 test('disconnect cancels upstream generation and concurrent sends cannot interleave', async () => {
@@ -140,4 +152,39 @@ test('chat storage is separate and recovers incomplete answers on restart', asyn
   const thread = store.create('test-model'); store.begin(thread.id, 'persist', 'test-model'); store.db.close();
   store = createChatStore(isolated);
   assert.equal(store.messages(thread.id)[0].content, 'persist'); assert.equal(store.messages(thread.id)[1].status, 'interrupted'); store.db.close();
+});
+
+test('idea archive requires authentication and keeps uploaded images private', async () => {
+  assert.equal((await fetch(base+'/api/chat/ideas')).status,401);
+  const created=await api('/api/chat/ideas',{method:'POST',body:JSON.stringify({title:'테스트 아이디어',content:'게임 메모',project:'테스트'})});
+  assert.equal(created.status,201);const {item}=await created.json();
+  const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const uploaded=await api(`/api/chat/ideas/${item.id}/images`,{method:'POST',body:JSON.stringify({image:png})});assert.equal(uploaded.status,201);const image=await uploaded.json();
+  assert.equal((await fetch(base+`/api/chat/ideas/images/${image.id}`)).status,401);
+  assert.equal((await api(`/api/chat/ideas/images/${image.id}`)).headers.get('content-type'),'image/png');
+  assert.equal((await api(`/api/chat/ideas/${item.id}`,{method:'DELETE'})).status,200);
+  assert.equal((await api(`/api/chat/ideas/images/${image.id}`)).status,404);
+});
+
+test('schedule reminder settings require authentication and validate options', async () => {
+  assert.equal((await fetch(base+'/api/chat/reminders')).status,401);
+  const before=await api('/api/chat/reminders');assert.equal(before.status,200);const initial=await before.json();assert.equal(initial.minutes,30);
+  const changed=await api('/api/chat/reminders',{method:'PUT',body:JSON.stringify({enabled:true,minutes:60})});assert.equal(changed.status,200);assert.equal((await changed.json()).minutes,60);
+  const invalid=await api('/api/chat/reminders',{method:'PUT',body:JSON.stringify({enabled:true,minutes:5})});assert.equal(invalid.status,400);
+  await api('/api/chat/reminders',{method:'PUT',body:JSON.stringify({enabled:initial.enabled,minutes:initial.minutes})});
+});
+
+test('per-event reminder API preserves global default and rejects stale changes',async()=>{
+ const result=await api('/api/chat/plans',{method:'POST',body:JSON.stringify({plan:{kind:'event',title:'개별 알림',notes:'',startAt:'2030-04-03T19:30:00+09:00',endAt:null,dueAt:null}})});assert.equal(result.status,201);const {item}=await result.json();
+ const url=`/api/chat/plans/${item.id}/reminder`;assert.equal((await fetch(base+url)).status,401);
+ const saved=await api(url,{method:'PUT',body:JSON.stringify({revision:item.revision,minutes:1440})});assert.equal(saved.status,200);assert.equal((await (await api(url)).json()).minutes,1440);
+ assert.equal((await api(url,{method:'PUT',body:JSON.stringify({revision:999,minutes:30})})).status,409);
+ assert.equal((await (await api('/api/chat/reminders')).json()).minutes,30);
+});
+
+test('project dashboard and sketch previews are private owner resources',async()=>{
+ for(const path of ['/api/chat/project-dashboard','/api/chat/sketches/latest','/api/chat/personal-brief/settings'])assert.equal((await fetch(base+path)).status,401);
+ const dashboard=await api('/api/chat/project-dashboard');assert.equal(dashboard.status,200);const d=await dashboard.json();assert.ok(Array.isArray(d.sources));
+ const latest=await api('/api/chat/sketches/latest');assert.equal(latest.status,200);assert.equal((await latest.json()).job,null);
+ const brief=await api('/api/chat/personal-brief/settings');assert.equal(brief.status,200);assert.equal((await brief.json()).morning,true);
 });

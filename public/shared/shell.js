@@ -2,7 +2,7 @@ import '/pwa/register.js';
 
 const section = document.body.dataset.section || 'home';
 const top = document.createElement('header'); top.className = 'global-header';
-top.innerHTML = `<a class="global-brand" href="/"><span class="brand-monogram" aria-hidden="true"><img src="/pwa/starlight-mark.png" alt="" width="192" height="192"></span><span><span data-site-name>별빛공방</span><small>개인 작업실</small></span></a><nav class="global-tabs" aria-label="주 영역"><a href="/" data-section-tab="home">홈</a><a href="/chat/" data-section-tab="chat">AI 대화</a><a href="/study/" data-section-tab="study">학습</a><a href="/chat/news/" data-section-tab="news" hidden>소식</a></nav><div class="account-summary" aria-label="현재 계정"><span class="account-identity" role="status">계정 확인 중</span><button class="keep-login" type="button" hidden>로그인 유지</button><a class="account-entry" href="/app/" hidden>로그인</a></div>`;
+top.innerHTML = `<a class="global-brand" href="/"><span class="brand-monogram" aria-hidden="true"><img src="/pwa/starlight-mark.png" alt="" width="192" height="192"></span><span><span data-site-name>별빛공방</span><small>개인 작업실</small></span></a><nav class="global-tabs" aria-label="주 영역"><a href="/" data-section-tab="home">홈</a><a href="/chat/" data-section-tab="chat">AI 대화</a><a href="/study/" data-section-tab="study">학습</a><a href="/chat/news/" data-section-tab="news" hidden>소식</a><a href="/admin/" data-section-tab="manage" hidden>관리</a></nav><div class="account-summary" aria-label="현재 계정"><span class="account-identity" role="status">계정 확인 중</span><button class="keep-login" type="button" hidden>로그인 유지</button><a class="account-entry" href="/app/" hidden>로그인</a></div>`;
 document.body.prepend(top);
 // Re-selecting home should not reload every module, image and session lookup.
 // Keep ordinary navigation (including query/hash cleanup and modified clicks).
@@ -12,26 +12,28 @@ top.querySelector('.global-brand').addEventListener('click', event => {
   event.preventDefault();
   window.scrollTo({ top: 0, behavior: 'instant' });
 });
-top.querySelector(`[data-section-tab="${section}"]`)?.setAttribute('aria-current', 'page');
+top.querySelector(`[data-section-tab="${section === 'chat-access' ? 'chat' : section}"]`)?.setAttribute('aria-current', 'page');
 fetch('/api/portfolio/public').then(response => response.ok ? response.json() : null).then(data => {
   if (typeof data?.profile?.name === 'string') top.querySelector('[data-site-name]').textContent = data.profile.name;
 }).catch(() => {});
 const isEditor = location.pathname.startsWith('/admin') && !location.pathname.startsWith('/admin/system');
+const isManagement = /^\/(?:admin|accounts|app)(?:\/|$)/.test(location.pathname);
 const isPrivate = /^\/(?:app|accounts|admin|chat|study)(?:\/|$)/.test(location.pathname) || section === 'chat' || section === 'study';
 let sidebar;
 function homeMenu(user) {
   if (section !== 'home') return;
   if (!sidebar) { sidebar = document.createElement('aside'); sidebar.className = 'section-sidebar'; document.body.insertBefore(sidebar, top.nextSibling); }
   sidebar.replaceChildren();
-  const title = document.createElement('p'); title.className = 'sidebar-heading'; title.textContent = isEditor ? '홈 · 콘텐츠 편집' : '홈';
-  const nav = document.createElement('nav'); nav.setAttribute('aria-label', '홈 하위 메뉴');
+  const managing = isManagement && user?.isAdmin;
+  const title = document.createElement('p'); title.className = 'sidebar-heading'; title.textContent = managing ? '관리' : '홈';
+  const nav = document.createElement('nav'); nav.setAttribute('aria-label', managing ? '관리 하위 메뉴' : '홈 하위 메뉴');
   const querySection = new URLSearchParams(location.search).get('section');
   const selected = ['profile', 'projects', 'resume'].includes(querySection) ? querySection : 'profile';
-  const menus = isEditor && user?.isAdmin ? [['소개 편집', '/admin/?section=profile'], ['포트폴리오 편집', '/admin/?section=projects'], ['이력서 편집', '/admin/?section=resume'], ['계정 관리', '/accounts/'], ['사이트 업데이트', '/admin/system/'], ['앱 설치·알림', '/app/'], ['사이트로 돌아가기', '/']] : [['소개', '/'], ['포트폴리오', '/portfolio/'], ['이력서', '/resume/'], ['앱 설치·알림', '/app/']];
-  if (!isEditor && user?.isAdmin) menus.push(['콘텐츠 편집', '/admin/'], ['계정 관리', '/accounts/'], ['사이트 업데이트', '/admin/system/']);
+  const menus = managing ? [['앱 설치·알림', '/app/'], ['콘텐츠 편집', '/admin/'], ['계정 관리', '/accounts/'], ['사이트 업데이트', '/admin/system/']] : [['소개', '/'], ['포트폴리오', '/portfolio/'], ['이력서', '/resume/']];
+  if (managing && isEditor) menus.splice(2,0,['소개 편집', '/admin/?section=profile'], ['포트폴리오 편집', '/admin/?section=projects'], ['이력서 편집', '/admin/?section=resume']);
   for (const [label, href] of menus) {
     const anchor = document.createElement('a'); anchor.href = href; anchor.textContent = label;
-    const active = isEditor ? href.includes(`section=${selected}`) : href === location.pathname || (href === '/portfolio/' && (location.pathname.startsWith('/projects/') || location.pathname.startsWith('/play/')));
+    const active = isEditor && href.includes('?section=') ? href.includes(`section=${selected}`) : href === location.pathname || (href === '/portfolio/' && (location.pathname.startsWith('/projects/') || location.pathname.startsWith('/play/')));
     if (active) anchor.setAttribute('aria-current', 'page'); nav.append(anchor);
   }
   const note = document.createElement('p'); note.className = 'sidebar-bottom'; note.textContent = isEditor ? '변경한 내용은 저장 후 반영됩니다.' : '작은 시도와 꾸준한 기록.';
@@ -39,6 +41,8 @@ function homeMenu(user) {
 }
 function applyUser(user) {
   const newsTab=top.querySelector('[data-section-tab="news"]');if(newsTab)newsTab.hidden=user?.id!=='owner';
+  const manageTab=top.querySelector('[data-section-tab="manage"]');if(manageTab)manageTab.hidden=!user?.isAdmin;
+  if (user?.isAdmin && isManagement) { top.querySelector('[data-section-tab="home"]')?.removeAttribute('aria-current'); manageTab?.setAttribute('aria-current','page'); }
   document.body.dataset.accountRole = user?.isAdmin ? 'admin' : user ? 'member' : 'guest';
   document.body.dataset.accountStudy = String(Boolean(user?.isAdmin || user?.permissions?.includes('study')));
   document.body.dataset.accountChat = String(Boolean(user?.isAdmin || user?.permissions?.includes('chat')));
@@ -100,6 +104,7 @@ async function publicSession() {
   rememberArea(null); return null;
 }
 async function resolveSession() {
+  if (section === 'chat-access') return publicSession();
   if (!isPrivate) return publicSession();
   const area = section === 'study' ? 'study' : ['chat','news'].includes(section) ? 'chat' : 'portfolio';
   const user = await sessionUser(area === 'study' ? '/api/me' : area === 'chat' ? '/api/chat/me' : '/api/portfolio/me');

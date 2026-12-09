@@ -44,7 +44,7 @@ test('agent answer removes model thinking delimiters without exposing internal t
 
 test('unverified model success claims trigger one repair attempt and never reach the user as saved',async t=>{
  const {s}=fixture(t);let rounds=0;const events=[];
- const upstream={async *generate(){rounds++;yield {message:{content:'일정을 등록했어요.'}};}};
+ const upstream={async *generate(_model,messages){rounds++;if(rounds===2) assert.equal(messages.at(-1).role,'user');yield {message:{content:'일정을 등록했어요.'}};}};
  const text=await runChatAgent({upstream,model:'fixture',messages:[{role:'system',content:''},{role:'user',content:'일정을 등록해줘'}],planner:s.planner,assistantId:'proof',signal:AbortSignal.timeout(5000),emit:e=>events.push(e),checkAccess(){},capabilities:['tools']});
  assert.equal(rounds,2);assert.equal(s.planner.list().total,0);assert.match(text,/아직 저장된/);assert(!events.some(e=>e.text==='일정을 등록했어요.'));
 });

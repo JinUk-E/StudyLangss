@@ -1,0 +1,4 @@
+.access-page{min-height:100dvh;display:grid;place-items:center;padding:120px 20px 48px;background:radial-gradient(circle at 80% 20%,#f2e3f7,transparent 45%),#fcf8f4}
+.access-card{width:min(560px,100%);padding:clamp(28px,7vw,52px);border:1px solid #e8dce9;border-radius:28px;background:#fffdfbf2;box-shadow:0 16px 50px #72528712}
+.access-kicker{color:#856b99;font-size:11px;font-weight:700;letter-spacing:.14em}.access-card h1{font-size:clamp(28px,6vw,38px);margin:12px 0 16px;letter-spacing:-.04em}.access-card p{color:#746b7b;line-height:1.85;word-break:keep-all}.access-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:24px}.access-actions a{padding:11px 16px;border-radius:12px;text-decoration:none;font-size:13px;font-weight:650}.access-primary{background:#76558f;color:white}.access-secondary{background:#f1eaf5;color:#6f547f}.access-hint{font-size:12px}
+@media(max-width:700px){.access-page{padding-top:110px}.access-actions a{width:100%;text-align:center}}

@@ -5,6 +5,8 @@ import ctypes.util
 import email
 import email.header
 import getpass
+from datetime import datetime, timezone, timedelta
+from html.parser import HTMLParser
 import imaplib
 import json
 import re
@@ -41,18 +43,81 @@ def setup():
 
 def get_credentials():
     # Ask Keychain for the account and password separately; never print either.
-    result = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', SERVICE], capture_output=True, text=True, timeout=15)
+    try:
+        result = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', SERVICE], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError('Mac 키체인 접근 승인을 기다리다 시간이 초과됐습니다.')
     if result.returncode:
         raise RuntimeError('키체인에 네이버 메일이 연결되지 않았거나 접근이 허용되지 않았습니다.')
     account = re.search(r'"acct"<blob>="([^"\n]+)"', result.stdout)
     if not account or not re.fullmatch(r'[A-Za-z0-9_-]{2,50}', account.group(1)):
         raise RuntimeError('등록된 네이버 아이디를 확인할 수 없습니다.')
-    secret = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', SERVICE, '-a', account.group(1), '-w'], capture_output=True, text=True, timeout=15)
+    try:
+        secret = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', SERVICE, '-a', account.group(1), '-w'], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError('Mac 키체인 접근 승인을 기다리다 시간이 초과됐습니다.')
     if secret.returncode:
         raise RuntimeError('키체인 접근이 허용되지 않았습니다.')
     return account.group(1), secret.stdout.rstrip('\n')
 
-def collect():
+class TextOnly(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts, self.hidden = [], 0
+    def handle_starttag(self, tag, attrs):
+        if tag in ('script', 'style', 'head'): self.hidden += 1
+        if tag in ('br', 'p', 'div', 'li', 'tr'): self.parts.append('\n')
+    def handle_endtag(self, tag):
+        if tag in ('script', 'style', 'head') and self.hidden: self.hidden -= 1
+        if tag in ('p', 'div', 'li', 'tr'): self.parts.append('\n')
+    def handle_data(self, data):
+        if not self.hidden: self.parts.append(data)
+
+def schedule_hints(raw):
+    # Untrusted mail stays in this process. Only structured dates and kinds leave it.
+    message = email.message_from_bytes(raw)
+    parts = []
+    for part in message.walk():
+        if part.is_multipart() or part.get_content_disposition() == 'attachment': continue
+        if part.get_content_type() not in ('text/plain', 'text/html'): continue
+        payload = part.get_payload(decode=True)
+        if not payload: continue
+        try: text = payload[:131072].decode(part.get_content_charset() or 'utf-8', errors='replace')
+        except LookupError: text = payload[:131072].decode('utf-8', errors='replace')
+        if part.get_content_type() == 'text/html':
+            parser = TextOnly(); parser.feed(text); text = ''.join(parser.parts)
+        parts.append(text[:60000])
+    hints = []
+    date_re = re.compile(r'(?<!\d)(20\d{2})[./년-]\s*(\d{1,2})[./월-]\s*(\d{1,2})(?:일)?(?!\d)')
+    time_re = re.compile(r'(?:(오전|오후|AM|PM)\s*)?(\d{1,2})(?::([0-5]\d)|시(?:\s*([0-5]?\d)분)?)', re.I)
+    previous_label = ''
+    for line in '\n'.join(parts).splitlines()[:1500]:
+        line = re.sub(r'\s+', ' ', line).strip()[:500]
+        if not line or line.startswith('>'): continue
+        context = re.search(r'면접|인터뷰|전형|제출|접수|마감|interview|deadline', line, re.I)
+        if not context and previous_label: line = previous_label + ' ' + line
+        previous_label = line if context and not date_re.search(line) else ''
+        if not re.search(r'면접|인터뷰|전형|제출|접수|마감|interview|deadline', line, re.I): continue
+        dates = list(date_re.finditer(line))
+        if len(dates) != 1: continue
+        date = dates[0]
+        try: day = datetime(int(date[1]), int(date[2]), int(date[3])).strftime('%Y-%m-%d')
+        except ValueError: continue
+        remainder = line[date.end():]
+        times = list(time_re.finditer(remainder))
+        hourminute = None
+        if len(times) == 1:
+            t = times[0]; h = int(t[2]); minute = int(t[3] or t[4] or 0); marker = (t[1] or '').upper()
+            if marker in ('오후','PM') and 1 <= h <= 11: h += 12
+            elif marker in ('오전','AM') and h == 12: h = 0
+            if h < 24: hourminute = f'{h:02d}:{minute:02d}'
+        kind = 'task' if re.search(r'제출|접수|마감|deadline', line, re.I) and not re.search(r'면접|인터뷰|interview', line, re.I) else 'event'
+        hint = {'date': day, 'time': hourminute, 'kind': kind}
+        if hint not in hints: hints.append(hint)
+        if len(hints) >= 4: break
+    return hints
+
+def collect(include_schedule=False):
     account, password = get_credentials()
     mail = imaplib.IMAP4_SSL('imap.naver.com', 993, timeout=20)
     try:
@@ -80,7 +145,19 @@ def collect():
                 date = parsedate_to_datetime(msg.get('Date')).isoformat()
             except (TypeError, ValueError, OverflowError):
                 date = ''
-            items.append({'subject': subject, 'sender': sender, 'date': date})
+            item = {'subject': subject, 'sender': sender, 'date': date}
+            if include_schedule:
+                try:
+                    received = parsedate_to_datetime(msg.get('Date'))
+                    if received.tzinfo is None: received = received.replace(tzinfo=timezone.utc)
+                    recent = datetime.now(timezone.utc) - timedelta(days=7) <= received <= datetime.now(timezone.utc) + timedelta(days=1)
+                except (TypeError, ValueError, OverflowError): recent = False
+                if recent:
+                    status, body_parts = mail.uid('fetch', uid, '(BODY.PEEK[]<0.131072>)')
+                    if status != 'OK': raise RuntimeError('채용 메일 본문을 조회하지 못했습니다.')
+                    body_raw = next((part[1] for part in body_parts if isinstance(part, tuple)), None)
+                    if body_raw: item['scheduleHints'] = schedule_hints(body_raw)
+            items.append(item)
         return {'items': items, 'scanned': len(ids), 'limit': 100, 'method': '제목·발신자 키워드'}
     finally:
         try: mail.logout()
@@ -90,8 +167,8 @@ if __name__ == '__main__':
     try:
         if sys.argv[1:] == ['setup']:
             setup()
-        elif sys.argv[1:] == ['collect']:
-            print(json.dumps(collect(), ensure_ascii=False))
+        elif sys.argv[1:] in (['collect'], ['collect-schedule']):
+            print(json.dumps(collect(include_schedule=sys.argv[1:] == ['collect-schedule']), ensure_ascii=False))
         else:
             raise ValueError('지원하지 않는 명령입니다.')
     except Exception as exc:

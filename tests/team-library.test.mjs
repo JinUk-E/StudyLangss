@@ -83,6 +83,16 @@ test('retry repairs failed projects without regenerating successful notes or dup
   fail=false;const retried=await worker.run('2026-11-05',{retry:true});assert.equal(retried.failed.length,0);assert.equal(retried.saved.length,2);assert.equal(calls,3);assert.equal(store.notices().length,1);assert.match(store.messages(store.notices()[0].id)[0].content,/후속 작업 후보/);
   await worker.run('2026-11-05',{retry:true});assert.equal(calls,3);
 });
+test('maintenance processes changed documents in bounded batches without losing overflow',async t=>{
+  const {library,store,dir,repo,git}=fixture(t),inputs=[];
+  for(const name of ['a','b','c','d'])writeFileSync(join(repo,`knowledge/Game/notes/${name}.md`),`# ${name}\n새 내용`);
+  git('-C',repo,'add','.');git('-C',repo,'commit','-m','more documents');git('-C',repo,'push');
+  const upstream={async capabilities(){return [];},async *generate(_model,messages){inputs.push(JSON.parse(messages[1].content));yield {message:{content:'원문을 확인해 주세요.'}};}};
+  const worker=startLibraryMaintenance({library,store,upstream,directory:join(dir,'maintenance'),auto:false});t.after(()=>worker.close());
+  await worker.run('2026-11-05');await worker.run('2026-11-06');
+  const batches=inputs.filter(x=>x.project==='Game');assert.equal(batches.length,2);assert.equal(batches[0].changed.length,3);assert.equal(batches[0].pendingDocuments,3);assert.equal(batches[1].pendingDocuments,0);
+  assert.equal(new Set(batches.flatMap(x=>x.changed.map(y=>y.path))).size,6);
+});
 test('daily model failures publish a failure notice without inventing completed refinement',async t=>{
   const {library,store,dir}=fixture(t);const worker=startLibraryMaintenance({library,store,upstream:{async capabilities(){return [];},async *generate(){throw Error('offline');}},directory:join(dir,'maintenance'),auto:false});t.after(()=>worker.close());
   await worker.run('2026-11-05');assert.equal(library.status().ahead,0);assert.equal(store.drafts.list('Game').length,0);assert.match(store.messages(store.notices()[0].id)[0].content,/실패 2개/);

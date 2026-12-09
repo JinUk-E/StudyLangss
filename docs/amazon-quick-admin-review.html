@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Amazon Quick 활용 방식 · 모래게임즈 어드민 적용 검토</title>
+  <style>
+    :root { color-scheme: light; --ink:#26233a; --muted:#665f78; --line:#e6e1ec; --accent:#70508b; --surface:#fff; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#f6f3f8; color:var(--ink); font:16px/1.7 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif; }
+    main { max-width:1160px; margin:auto; padding:48px 24px 72px; }
+    header { padding:34px; border:1px solid #e6deed; border-radius:24px; background:linear-gradient(125deg,#fff 20%,#f0e7f7); }
+    .eyebrow { color:var(--accent); font-weight:700; letter-spacing:.09em; font-size:.8rem; }
+    h1 { margin:8px 0; font-size:clamp(1.8rem,4vw,2.7rem); line-height:1.3; letter-spacing:-.04em; }
+    h2 { font-size:1.35rem; margin:36px 0 14px; }
+    p { margin:8px 0; } .muted { color:var(--muted); } .date { font-size:.85rem; color:var(--muted); }
+    .lead { max-width:850px; } .callout { margin-top:20px; padding:16px 20px; background:#f7f0fb; border-left:4px solid #9c78b2; border-radius:8px; }
+    .table-wrap { overflow-x:auto; background:var(--surface); border:1px solid var(--line); border-radius:16px; }
+    table { width:100%; min-width:880px; border-collapse:collapse; font-size:.91rem; }
+    th,td { padding:16px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+    th { background:#f5f0f8; color:#52435f; font-size:.85rem; } tr:last-child td { border-bottom:0; }
+    .priority { display:inline-block; white-space:nowrap; padding:3px 9px; border-radius:100px; background:#ede5f4; color:#68477f; font-weight:700; font-size:.78rem; }
+    .cards { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; }
+    .card { background:#fff; padding:20px; border:1px solid var(--line); border-radius:16px; }
+    .card strong { display:block; color:var(--accent); margin-bottom:8px; }
+    .note { background:#fff; border:1px solid var(--line); border-radius:16px; padding:20px 24px; }
+    a { color:#684487; overflow-wrap:anywhere; } li+li { margin-top:8px; }
+    @media(max-width:700px) { main { padding:20px 14px 48px; } header { padding:24px; } .cards { grid-template-columns:1fr; } .table-wrap::before { content:'← 표를 좌우로 밀어 보세요 →'; display:block; padding:10px 16px; font-size:.8rem; color:var(--muted); } }
+    @media print { body { background:#fff; } main { max-width:none; padding:0; } header,.card,.note,.table-wrap { break-inside:avoid; } .table-wrap { overflow:visible; } table { min-width:0; font-size:9pt; } th,td { padding:8px; } a { color:inherit; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">MORAEGAMES · PRODUCT REVIEW</div>
+    <h1>Amazon Quick 활용 방식<br>모래게임즈 어드민 적용 검토</h1>
+    <p class="lead muted">Amazon Quick의 업무 처리 방식을 참고해, 모래게임즈 어드민에 직접 적용할 수 있는 기능과 사용성을 검토했습니다.</p>
+    <p class="date">검토일: 2026년 11월 10일 · 기준: 어드민 소스 코드와 AWS 공식 문서</p>
+    <div class="callout"><strong>추천:</strong> 기존 홈의 작업 현황을 활용한 <strong>프로젝트 브리핑</strong>과 실제 태스크로 이동할 수 있는 <strong>출처 연결형 답변</strong>부터 시작합니다.</div>
+  </header>
+
+  <h2>기능별 적용 가능성</h2>
+  <div class="table-wrap" role="region" aria-label="기능별 적용 가능성 표" tabindex="0">
+    <table>
+      <thead><tr><th>순위</th><th>참고 기능</th><th>어드민 사용 모습</th><th>기대 효과</th><th>적용 가능성 · 예상 난이도</th></tr></thead>
+      <tbody>
+        <tr><td><span class="priority">1순위</span></td><td><strong>프로젝트 브리핑</strong></td><td>홈에서 진행 중·마감 임박·막힌 작업을 짧게 확인</td><td>여러 작업을 일일이 열지 않고 상황 파악</td><td>높음 · 낮음~중간<br>기존 홈 작업·운영 현황 활용</td></tr>
+        <tr><td><span class="priority">2순위</span></td><td><strong>출처 연결형 AI 답변</strong></td><td>질문에 답하고 관련 태스크와 문서로 이동</td><td>답변을 검증하고 바로 후속 작업 가능</td><td>높음 · 중간<br>기존 모래봇 질문과 출처 표시 확장</td></tr>
+        <tr><td><span class="priority">3순위</span></td><td><strong>태스크 상세 요약</strong></td><td>지시서·완료 기준·변경 이력을 짧게 정리</td><td>이전에 진행한 일과 다른 팀원의 작업을 빠르게 이해</td><td>높음 · 중간<br>기존 상세 화면과 이력 활용</td></tr>
+        <tr><td>4</td><td><strong>주간 보고 초안</strong></td><td>완료·진행 중 작업을 모아 공유용 초안 생성</td><td>회의와 진행 보고 준비 시간 단축</td><td>중간~높음 · 중간<br>보고 기간과 집계 기준 필요</td></tr>
+        <tr><td>5</td><td><strong>프로젝트별 자료 검색</strong></td><td>태스크·문서·작업 기록을 함께 검색하고 질문</td><td>이전 결정과 기획 배경을 찾기 쉬움</td><td>중간 · 중간~높음<br>자료 연결과 접근 권한 설계 필요</td></tr>
+        <tr><td>6</td><td><strong>반복 작업 흐름</strong></td><td>빌드 실패 시 오류 정보를 모아 확인 항목 제안</td><td>반복 점검과 인수인계 지원</td><td>중간 · 높음<br>오류 수집과 처리 단계 정의 필요</td></tr>
+        <tr><td>7</td><td><strong>자연어 작업 등록</strong></td><td>대화 내용을 태스크 초안으로 만들어 검토 후 등록</td><td>작업 등록 절차 간소화</td><td>중간 · 높음<br>기존 권한·버전 관리·봇 계약 준수 필요</td></tr>
+        <tr><td>8</td><td><strong>AI 현황 대시보드</strong></td><td>작업량과 지연 추세를 그래프로 확인</td><td>팀과 데이터가 커졌을 때 추세 파악</td><td>중간 · 높음<br>충분한 이력과 집계 기준 필요</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>추천 진행 순서</h2>
+  <div class="cards">
+    <div class="card"><strong>01 · 오늘의 브리핑</strong><p>홈에 주요 작업을 요약하고 각 항목에서 원래 태스크를 열 수 있게 합니다.</p></div>
+    <div class="card"><strong>02 · 근거 있는 답변</strong><p>모래봇 답변에 실제 태스크와 문서 출처를 연결하고 확인 시각을 표시합니다.</p></div>
+    <div class="card"><strong>03 · 태스크와 주간 요약</strong><p>상세 화면 요약을 추가한 뒤 팀 공유용 주간 보고 초안으로 확장합니다.</p></div>
+  </div>
+
+  <h2>검토 기준과 유의점</h2>
+  <div class="note">
+    <ul>
+      <li>Amazon Quick을 도입하는 제안이 아니라, 출처 표시와 단계별 업무 흐름을 자체 어드민에 참고하는 검토입니다.</li>
+      <li>어드민 코드에서 내 작업·팀 작업, 홈 운영 현황, 모래봇 질문과 출처 표시, 태스크 상세 및 변경 이력 구조를 확인했습니다.</li>
+      <li>AI 요약은 확인된 자료와 추정을 구분하고, 원본 태스크·문서 및 기준 시각을 보여주는 것이 좋습니다. 사용자 권한도 원본과 동일하게 적용해야 합니다.</li>
+      <li>실제 운영 화면이나 데이터 연결은 이번에 검증하지 않았습니다. 구현 범위와 난이도는 운영 환경 확인 후 달라질 수 있습니다.</li>
+    </ul>
+  </div>
+  <h2>참고 자료</h2>
+  <div class="note"><ul>
+    <li><a href="https://docs.aws.amazon.com/quick/latest/userguide/working-with-chat-desktop.html">AWS 공식 문서: 대화, 공간과 출처 표시</a></li>
+    <li><a href="https://docs.aws.amazon.com/quick/latest/userguide/using-amazon-quick-flows.html">AWS 공식 문서: Quick Flows의 단계별 작업 흐름</a></li>
+    <li>어드민 소스: 작업 목록, 홈 대시보드, 모래봇 질문 및 태스크 상세 화면</li>
+  </ul></div>
+</main>
+</body>
+</html>

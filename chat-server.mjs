@@ -1,5 +1,9 @@
+import { createIdeas } from './lib/ideas.mjs';
+import { readMoraeTasks } from './lib/morae-tasks.mjs';
+import { createYuhwaClient, createYuhwaKeychain } from './lib/yuhwa-client.mjs';
+import { createSketchWorkflow } from './lib/sketch-workflow.mjs';
 import { createNewsStore } from './lib/news-store.mjs';
-import { generateCandidates } from './lib/today-brief.mjs';
+import { generateCandidates, timelineInputs } from './lib/today-brief.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createNewsOAuth } from './lib/news-oauth.mjs';
@@ -26,8 +30,13 @@ import { createAppTts } from './lib/qwen-tts.mjs';
 import { resolveChatSpeechSource } from './lib/tts-source.mjs';
 import { sendSpeech } from './lib/tts-response.mjs';
 import { sendError, publicErrorMessage } from './lib/error-response.mjs';
+import { createTelegramKeychain } from './lib/telegram-keychain.mjs';
+import { createTelegramAgent } from './lib/telegram-agent.mjs';
+import { createWeeklyPlans } from './lib/weekly-plans.mjs';
+import { collectScheduleCandidates } from './lib/schedule-candidates.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
+const telegramKeychain = createTelegramKeychain(root);
 const runtimeHealth = await createRuntimeHealth(root, 'chat');
 const data = resolve(process.env.CHAT_DATA_DIR || resolve(root, 'data/chat'));
 let authenticate;
@@ -36,9 +45,12 @@ catch (error) { console.error(error.message); process.exit(1); }
 const stores = createUserStores(data, createChatStore, 'chat.sqlite');
 const tts = createAppTts({ root, cacheDir: resolve(data, 'tts-cache'), namespace: 'chat' });
 const upstream = createUpstream({ ollama: localEndpoint(process.env.CHAT_OLLAMA_URL || 'http://127.0.0.1:11434'), search: localEndpoint(process.env.CHAT_SEARCH_URL || 'http://127.0.0.1:8811') });
+const stellaModel = process.env.STELLA_CHAT_MODEL || 'gemma4:12b';
 const host = process.env.CHAT_HOST || '127.0.0.1', port = Number(process.env.CHAT_PORT || 3211);
 const active = new Map();
 const news=createNewsStore(stores.owner.db);
+const ideas=createIdeas(stores.owner.db);
+const weeklyPlans=createWeeklyPlans(stores.owner.db,stores.owner.planner);
 const execFileAsync=promisify(execFile);
 let naverMailRequest=null;
 let briefingRequest=null;
@@ -47,6 +59,9 @@ const newsOAuth=createNewsOAuth(stores.owner.db,{origin:newsOrigin,accounts:auth
 const library = createTeamLibrary(process.env.STELLA_LIBRARY_DIR || resolve(data,'team-library'));
 const libraryHealth = startLibraryHealth(library,resolve(data,'maintenance'));
 const maintenance = startLibraryMaintenance({library,store:stores.owner,upstream,directory:resolve(data,'maintenance'),model:process.env.STELLA_MAINTENANCE_MODEL||'qwen3.8:27b',isBusy:()=>active.size>0});
+let sketches;
+const telegramAgent = createTelegramAgent({ directory:resolve(data,'telegram'), keychain:telegramKeychain, upstream, planner:stores.owner.planner, reminderDb:stores.owner.db, ideas, getSketches:()=>sketches, news, collectSchedule:()=>collectScheduleCandidates({includeTimelines:false,readMail:async()=>JSON.parse((await execFileAsync('/usr/bin/python3',[resolve(root,'scripts/news/naver_mail.py'),'collect-schedule'],{timeout:110000,maxBuffer:128*1024})).stdout)}), acquire:()=>{if(active.size)return null;const key='telegram:agent';active.set(key,new AbortController());return ()=>active.delete(key);} });
+sketches=createSketchWorkflow({db:stores.owner.db,ideas,client:createYuhwaClient({keychain:createYuhwaKeychain(root)}),notify:(image,title)=>telegramAgent.sendSketchPreview(image,title)});
 const ownerLibrary = user => { assert(user.id === 'owner','자료실은 소유자 전용입니다.',403); assert(library,'자료실이 연결되지 않았습니다.',503); return library; };
 const validProject = project => {assert(typeof project==='string' && library.projects().some(p=>p.id===project),'프로젝트를 선택하세요.');return project;};
 const json = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
@@ -54,15 +69,16 @@ const staticFiles = new Map([
   ['/chat/', ['index.html', 'text/html']], ['/chat/app.js', ['app.js', 'text/javascript']], ['/chat/styles.css', ['styles.css', 'text/css']],
   ['/chat/speech.js', ['../speech.js', 'text/javascript']],
   ['/chat/planner.js', ['planner.js', 'text/javascript']],
+  ['/chat/ideas.js', ['ideas.js', 'text/javascript']],
   ['/chat/library.js', ['library.js', 'text/javascript']],
   ['/chat/news/', ['news/index.html', 'text/html']], ['/chat/news/app.js', ['news/app.js', 'text/javascript']], ['/chat/news/styles.css', ['news/styles.css', 'text/css']], ['/chat/news/report-format.js', ['news/report-format.js', 'text/javascript']],
   ['/shared/shell.js', ['../shared/shell.js', 'text/javascript']], ['/shared/shell.css', ['../shared/shell.css', 'text/css']]
 ]);
 
-async function body(req) {
+async function body(req, limit = 65536) {
   assert((req.headers['content-type'] || '').toLowerCase().startsWith('application/json'), 'JSON 요청이 필요합니다.', 415);
   let size = 0; const chunks = [];
-  for await (const chunk of req) { size += chunk.length; assert(size <= 65536, '요청이 너무 큽니다.', 413); chunks.push(chunk); }
+  for await (const chunk of req) { size += chunk.length; assert(size <= limit, '요청이 너무 큽니다.', 413); chunks.push(chunk); }
   let value;
   try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { assert(false, 'JSON 형식이 올바르지 않습니다.'); }
   assert(value && typeof value === 'object' && !Array.isArray(value), '객체 형식이 필요합니다.');
@@ -80,6 +96,7 @@ function sameOrigin(req) {
 }
 
 async function send(req, res, id, input, store, user) {
+  input = { ...input, model: stellaModel };
   assert(typeof input.content === 'string' && input.content.trim().length > 0 && input.content.length <= 12000, '메시지는 1~12,000자로 입력하세요.');
   assert(typeof input.model === 'string' && input.model.length <= 160, '모델을 선택하세요.');
   assert(input.search === undefined || typeof input.search === 'boolean', '검색 설정이 올바르지 않습니다.');
@@ -120,7 +137,7 @@ async function send(req, res, id, input, store, user) {
     const capabilities = await upstream.capabilities(input.model, signal);
     const project=store.thread(id).project;
     if(project){ownerLibrary(user);validProject(project);}
-    text = await runChatAgent({ upstream, model: input.model, messages: modelContext(store.messages(id), sources), planner: store.planner, assistantId, signal, capabilities, library: scopedLibrary(library,project,store.drafts),
+    text = await runChatAgent({ upstream, model: input.model, messages: modelContext(store.messages(id), sources), planner: store.planner, ideas: user.id === 'owner' ? ideas : null, sketches: user.id === 'owner' ? sketches : null, teamTasks: user.id === 'owner' ? readMoraeTasks : null, projectOverview: user.id === 'owner' ? ()=>timelineInputs(library) : null, reminderStatus: user.id === 'owner' ? telegramAgent.reminderSettings() : null, reminders: user.id === 'owner' ? telegramAgent.reminderTools : null, assistantId, signal, capabilities, library: scopedLibrary(library,project,store.drafts),
       emit: event => { if (event.type === 'delta') text += event.text; emit(event); },
       checkAccess: () => assert(authenticate.accounts.current(user, 'chat'), '계정이나 AI 대화 권한이 변경되었습니다.', 403)
     });
@@ -150,6 +167,11 @@ const server = createServer(async (req, res) => {
     if (runtimeHealth(req, res)) return;
     if (await servePwaAsset(req, res, root)) return;
     const path = new URL(req.url, 'http://localhost').pathname, method = req.method;
+    if (path === '/api/chat/telegram/webhook') {
+      if (method !== 'POST') return json(res, 405, { error:'Method not allowed' });
+      const accepted = await telegramAgent.update(req.headers['x-telegram-bot-api-secret-token'], await body(req));
+      return json(res, accepted ? 200 : 403, { ok:accepted });
+    }
     if(await newsOAuth.route(req,res))return;
     if(path==='/api/chat/bridge/mcp') {
       if(req.headers.origin && req.headers.origin!==newsOrigin)return json(res,403,{error:'Origin not allowed'});
@@ -163,6 +185,18 @@ const server = createServer(async (req, res) => {
       return json(res,result.status,result.body);
     }
     if (method === 'GET' && path === '/api/chat/session') return json(res, 200, { user: await authenticate(req, res, { optional: true }) || null });
+    if (['GET','HEAD'].includes(method) && ['/chat/access.js','/chat/access.css'].includes(path)) {
+      const file=path.endsWith('.js')?'access.js':'access.css';
+      const content=await readFile(resolve(root,'public/chat',file));
+      res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8'});return res.end(method==='HEAD'?undefined:content);
+    }
+    if (['GET','HEAD'].includes(method) && (path === '/chat' || path === '/chat/')) {
+      const user=await authenticate(req,res,{optional:true});
+      if (!user || !(user.isAdmin || user.permissions?.includes('chat'))) {
+        const content=await readFile(resolve(root,'public/chat/access.html'));
+        res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(method==='HEAD'?undefined:content);
+      }
+    }
     if (!await authenticate(req, res)) return;
     sameOrigin(req);
     const sharedAsset = ['/shared/shell.js', '/shared/shell.css'].includes(path) && ['GET', 'HEAD'].includes(method);
@@ -177,7 +211,27 @@ const server = createServer(async (req, res) => {
     }
     if (path === '/api/chat/health' && method === 'GET') return json(res, 200, { ok: true });
     if (path === '/api/chat/me' && method === 'GET') return json(res, 200, { user: { id: req.user.id, username: req.user.username, permissions: req.user.permissions, isAdmin: req.user.isAdmin } });
-    if (path === '/api/chat/models' && method === 'GET') return json(res, 200, { models: await upstream.models(AbortSignal.timeout(10000)) });
+    if (path === '/api/chat/telegram/token') {
+      assert(req.user.id === 'owner', '소유자만 텔레그램을 설정할 수 있습니다.', 403);
+      if (method === 'GET') {
+        try { return json(res, 200, { configured: await telegramKeychain.status(), ...telegramAgent.status() }); }
+        catch { return json(res, 503, { error: 'Mac 키체인 상태를 확인하지 못했습니다.' }); }
+      }
+      if (method === 'POST') {
+        assert(typeof req.headers.origin === 'string' && new URL(req.headers.origin).host === req.headers.host, '같은 사이트에서만 등록할 수 있습니다.', 403);
+        const input = await body(req);
+        try { await telegramKeychain.save(input.token); }
+        catch (error) { if (error.status === 400) throw error; return json(res, 503, { error: 'Mac 키체인에 저장하지 못했습니다.' }); }
+        return json(res, 200, { configured: true, connected: false });
+      }
+    }
+    if (path === '/api/chat/telegram/connect' && method === 'POST') {
+      assert(req.user.id === 'owner', '소유자만 텔레그램을 설정할 수 있습니다.', 403);
+      assert(typeof req.headers.origin === 'string' && new URL(req.headers.origin).host === req.headers.host, '같은 사이트에서만 연결할 수 있습니다.', 403);
+      try { return json(res, 200, await telegramAgent.connect(newsOrigin)); }
+      catch { return json(res, 502, { error:'봇 인증 또는 웹훅 등록에 실패했습니다. 토큰과 네트워크를 확인해 주세요.' }); }
+    }
+    if (path === '/api/chat/models' && method === 'GET') return json(res, 200, { models: (await upstream.models(AbortSignal.timeout(10000))).filter(model => model.name === stellaModel) });
     if (path === '/api/chat/tts/voices' && method === 'GET') return json(res, 200, await tts.voices());
     if(path==='/api/chat/news'&&method==='GET')return json(res,200,{reports:news.list(new URL(req.url,'http://localhost').searchParams.get('topic')||'jpop')});
     if(path==='/api/chat/news/topics'&&method==='GET')return json(res,200,{topics:news.topics()});
@@ -206,7 +260,29 @@ const server = createServer(async (req, res) => {
     }
     if(path==='/api/chat/news/connection/token'&&method==='POST')return json(res,201,{token:news.issue(req.user.revision)});
     if(path==='/api/chat/news/connection/token'&&method==='DELETE'){news.revoke();newsOAuth.revoke();return json(res,200,{revoked:true});}
+    if(path.startsWith('/api/chat/sketches')){
+      assert(req.user.id==='owner','스케치는 소유자 전용입니다.',403);
+      if(path==='/api/chat/sketches/latest'&&method==='GET')return json(res,200,{job:sketches.latest()||null});
+      if(path==='/api/chat/sketches'&&method==='POST'){const input=await body(req);return json(res,202,{job:await sketches.submit({ideaId:input.ideaId})});}
+      const match=path.match(/^\/api\/chat\/sketches\/([a-f0-9-]{36})(?:\/(image|save|discard))?$/);
+      if(match&&method==='GET'&&match[2]==='image'){const image=sketches.image(match[1]);res.writeHead(200,{'Content-Type':'image/png'});return res.end(image);}
+      if(match&&method==='GET'&&!match[2]){const job=sketches.get(match[1]);assert(job,'스케치를 찾을 수 없습니다.',404);return json(res,200,{job});}
+      if(match&&method==='POST'&&['save','discard'].includes(match[2]))return json(res,200,sketches.decide(match[1],match[2]==='save'));
+    }
+    if(path.startsWith('/api/chat/ideas')) {
+      assert(req.user.id==='owner','아이디어는 소유자 전용입니다.',403);
+      const item=path.match(/^\/api\/chat\/ideas\/([a-f0-9-]{36})$/);
+      const photo=path.match(/^\/api\/chat\/ideas\/images\/([a-f0-9-]{36})$/);
+      const upload=path.match(/^\/api\/chat\/ideas\/([a-f0-9-]{36})\/images$/);
+      if(path==='/api/chat/ideas'&&method==='GET')return json(res,200,{items:ideas.list(new URL(req.url,'http://localhost').searchParams.get('q')||'')});
+      if(path==='/api/chat/ideas'&&method==='POST')return json(res,201,ideas.create(await body(req)));
+      if(item&&method==='GET')return json(res,200,ideas.get(item[1]));
+      if(item&&method==='DELETE')return json(res,200,ideas.remove(item[1]));
+      if(upload&&method==='POST')return json(res,201,ideas.addImage(upload[1],(await body(req,2900000)).image));
+      if(photo&&method==='GET'){const image=ideas.image(photo[1]);assert(image,'이미지를 찾을 수 없습니다.',404);res.writeHead(200,{'Content-Type':image.mime,'Content-Disposition':'inline'});return res.end(image.bytes);}
+    }
     const store = stores.get(req.user);
+    if(path==='/api/chat/project-dashboard'&&method==='GET'){assert(req.user.id==='owner','프로젝트 진행판은 소유자 전용입니다.',403);return json(res,200,{...timelineInputs(library),teamTasks:readMoraeTasks()});}
     if(path==='/api/chat/today-brief/candidates'&&method==='POST') {
       assert(req.user.id==='owner','타임라인 브리핑은 소유자 전용입니다.',403);
       assert(!briefingRequest,'이미 타임라인을 확인하고 있습니다. 잠시 후 다시 시도해 주세요.',409);
@@ -244,14 +320,25 @@ const server = createServer(async (req, res) => {
         const receipt=lib.apply(draft);store.drafts.applied(draft.id,receipt);return json(res,200,receipt);
       }
     }
+    if(path==='/api/chat/personal-brief/settings'){assert(req.user.id==='owner','생활 브리핑은 소유자 전용입니다.',403);if(method==='GET')return json(res,200,telegramAgent.personalBriefSettings());if(method==='PUT')return json(res,200,telegramAgent.configurePersonalBrief(await body(req)));}
+    if(path==='/api/chat/reminders') {
+      assert(req.user.id==='owner','일정 알림은 소유자 전용입니다.',403);
+      if(method==='GET')return json(res,200,telegramAgent.reminderSettings());
+      if(method==='PUT')return json(res,200,telegramAgent.configureReminders(await body(req)));
+    }
     if (path === '/api/chat/plans' && method === 'GET') {
       const query = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams);
       return json(res, 200, store.planner.list(query));
     }
+    if(path==='/api/chat/weekly-plans'&&method==='GET'){assert(req.user.id==='owner','소유자만 반복 일정을 관리할 수 있습니다.',403);return json(res,200,{series:weeklyPlans.list()});}
+    const weeklyMatch=path.match(/^\/api\/chat\/weekly-plans\/([a-f0-9-]{36})\/stop$/);
+    if(weeklyMatch&&method==='POST'){assert(req.user.id==='owner','소유자만 반복 일정을 관리할 수 있습니다.',403);return json(res,200,{stopped:weeklyPlans.stop(weeklyMatch[1])});}
     if (path === '/api/chat/plans' && method === 'POST') {
       const input = await body(req);
       return json(res, 201, store.planner.mutate('create', input.plan, { operationId: `manual:${input.requestId || randomUUID()}` }));
     }
+    const planReminder=path.match(/^\/api\/chat\/plans\/([a-f0-9-]{36})\/reminder$/);
+    if(planReminder){assert(req.user.id==='owner','일정 알림은 소유자 전용입니다.',403);if(method==='GET')return json(res,200,telegramAgent.reminderTools.getOverride(planReminder[1]));if(method==='PUT'){const input=await body(req);return json(res,200,telegramAgent.reminderTools.setOverride({id:planReminder[1],revision:input.revision,minutes:input.minutes}));}}
     const planMatch = path.match(/^\/api\/chat\/plans\/([a-f0-9-]{36})$/);
     if (planMatch && method === 'PATCH') {
       const input = await body(req);
@@ -264,7 +351,7 @@ const server = createServer(async (req, res) => {
         const input = await body(req);
         assert(typeof input.model === 'string' && input.model.length > 0 && input.model.length <= 160, '모델을 선택하세요.');
         const project=input.project==null?null:(ownerLibrary(req.user),validProject(input.project));
-        return json(res, 201, { thread: store.create(input.model,project) });
+        return json(res, 201, { thread: store.create(stellaModel,project) });
       }
     }
     const match = path.match(/^\/api\/chat\/threads\/([a-f0-9-]{36})(\/messages)?$/);
@@ -288,7 +375,7 @@ server.listen(port, host, () => console.log(`Starlight Chat is running at http:/
 let closing = false;
 function shutdown() {
   if (closing) return; closing = true;
-  libraryHealth.close(); maintenance.close();
+  libraryHealth.close(); maintenance.close(); sketches.close();
   for (const controller of active.values()) controller.abort();
   const closed = Promise.resolve(tts.close()).catch(() => {});
   server.close(() => { closed.finally(() => { stores.close(); authenticate.accounts.close(); process.exit(0); }); });
