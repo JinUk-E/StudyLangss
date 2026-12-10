@@ -181,21 +181,24 @@ test('a draft with a big heading, a code fence and a dash is corrected mechanica
   assert.ok(!/^#\s|```|—/m.test(post.body));
 });
 
-test('a draft that is only too short gets one expand rewrite inside the redraft limit, not the automatic fix', async () => {
+test('a draft that is only too short gets one expand rewrite without using the owner redraft count', async () => {
   const short = goodDraft(); short.body = short.body.split('\n\n').filter(p => !p.startsWith('#')).slice(0, 5).join('\n\n');
   assert.ok(short.body.length < 1500);
   let drafts = 0;
   const upstream = fakeUpstream({ script: { draft: () => (drafts++ === 0 ? draftText(short) : draftText(goodDraft())) } }), job = queue();
   await make(upstream).tick();
   const done = store.getJob(job.id);
-  assert.equal(done.state, 'stored'); assert.equal(drafts, 2); assert.equal(done.redrafts, 1); assert.equal(done.autoFixUsed, 0);
+  assert.equal(done.state, 'stored'); assert.equal(drafts, 2); assert.equal(done.redrafts, 0); assert.equal(done.lengthExpanded, 1); assert.equal(done.autoFixUsed, 0);
   assert.ok(upstream.calls.some(c => c.messages[0].content.includes('문단을 보강해 늘려')));
 });
 
-test('without redraft room a short draft goes to the ordinary automatic fix', async () => {
+test('the expand rewrite happens once; a still-short result goes to the ordinary automatic fix and the owner keeps both redrafts', async () => {
   const short = goodDraft(); short.body = short.body.split('\n\n').filter(p => !p.startsWith('#')).slice(0, 5).join('\n\n');
   let drafts = 0;
-  const upstream = fakeUpstream({ script: { draft: () => (drafts++ === 0 ? draftText(short) : draftText(goodDraft())) } }), job = queue();
-  await make(upstream, { limits: { ...LIMITS, redrafts: 0 } }).tick();
-  assert.equal(store.getJob(job.id).autoFixUsed, 1); assert.ok(!upstream.calls.some(c => c.messages[0].content.includes('문단을 보강해 늘려')));
+  const upstream = fakeUpstream({ script: { draft: () => (drafts++ < 2 ? draftText(short) : draftText(goodDraft())) } }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(drafts, 3); assert.equal(done.lengthExpanded, 1); assert.equal(done.autoFixUsed, 1); assert.equal(done.redrafts, 0); assert.equal(done.state, 'stored');
+  assert.equal(upstream.calls.filter(c => c.messages[0].content.includes('문단을 보강해 늘려')).length, 1);
+  assert.equal(store.redraft(job.id, '').redrafts, 1); assert.equal(store.getJob(job.id).lengthExpanded, 0);
 });

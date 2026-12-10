@@ -210,3 +210,19 @@ test('a published post cannot be edited in place; widening it needs a take-down 
   assert.equal(press(fresh, { messageId: 55 }).outcome, 'published');
   assert.equal(reader.getPublic(post.id).title, '제목');
 });
+
+test('adding the report columns backfills old stopped jobs except those that stopped in the last 24 hours', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdtempSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'ins-mig-')), file = join(dir, 'o.sqlite'), t = Date.parse('2026-12-10T03:00:00Z');
+  try {
+    const first = createInsightsStore({ file, clock: () => new Date(t) });
+    const mk = (key, state, ageHours) => { const job = first.createJob({ topicText: key, trigger: 'web', requestKey: 'web:' + key + '-abcd' }).job; first.setState(job.id, state, { failure: 'check_failed' }); first.db.prepare('UPDATE insight_jobs SET updatedAt=? WHERE id=?').run(new Date(t - ageHours * 3600000).toISOString(), job.id); return job.id; };
+    const oldId = mk('old', 'held', 48), recentId = mk('recent', 'held', 3);
+    first.db.exec('ALTER TABLE insight_jobs DROP COLUMN reportedRev; ALTER TABLE insight_jobs DROP COLUMN reportTries; ALTER TABLE insight_jobs DROP COLUMN lengthExpanded'); first.close();
+    const second = createInsightsStore({ file, clock: () => new Date(t) });
+    assert.equal(second.getJob(oldId).reportedRev, 1); assert.equal(second.getJob(recentId).reportedRev, null);
+    assert.equal(second.claimNextReport().id, recentId); assert.equal(second.claimNextReport(), null);
+    second.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

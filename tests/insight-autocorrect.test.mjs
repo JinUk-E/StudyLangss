@@ -34,3 +34,17 @@ test('the writing prompt carries the target length, the forbidden forms and a po
   for (const needle of ['1,800~2,200자', '제목(#)', '코드 블록', '줄표', '문단마다 각주 [n]', '해요체']) assert.ok(text.includes(needle), needle);
   assert.ok(draftMessages({ topic: { text: '주제' }, outline: { thesis: '논점', outline: [] }, packText: '자료', previous: '이전', expand: true })[0].content.includes('문단을 보강해 늘려'));
 });
+
+test('only dash characters outside quotation marks change; spaced hyphens, lists, ranges, options and rules survive', () => {
+  for (const kept of ['  - 중첩 항목 [2]', '1 - 2', '2023 - 2024', '옵션 --headless', '---', '«A — B»', '“A — B”', '‘A – B’', '"A ― B"']) assert.equal(autoCorrect({ head, body: kept }).body, kept.trim(), kept);
+  assert.equal(autoCorrect({ head, body: '앞 — 뒤 «A — B» 끝 — 끝' }).body, '앞, 뒤 «A — B» 끝, 끝');
+  assert.equal(autoCorrect({ head: { title: '«A — B» 와 C — D', summary: 's', tags: [] }, body: '본문' }).head.title, '«A — B» 와 C, D');
+});
+
+test('the style check flags dash characters and inline spaced hyphens but not list markers or ranges without spaces', () => {
+  const gate = body => runGate({ head: goodDraft().head, body, pack: pack(), leakGuard: createLeakGuard() }).results.find(r => r.code === 'style');
+  const base = goodDraft().body;
+  assert.equal(gate(base + '\n\n- 첫째예요\n  - 둘째예요\n').level, 'pass');
+  assert.equal(gate(base + '\n\n앞 — 뒤예요.').level, 'fail');
+  assert.equal(gate(base + '\n\n앞 - 뒤예요.').level, 'fail');
+});

@@ -177,7 +177,7 @@ test('a held job is reported once: topic, check codes with reasons, admin link, 
   assert.ok(text.includes('- length: 본문이 1441자예요(1500~2500자)')); assert.ok(text.includes('style: 해요체 문장이 48%예요'));
   assert.equal(text.split('\n').filter(l => l.startsWith('- ')).length, 5); assert.ok(!text.includes('여섯째'));
   assert.ok(text.includes(`${ORIGIN}/chat/insights/`)); assert.ok(!text.includes('비밀'));
-  const quote = /«([^»]*)»/.exec(text)[1]; assert.ok(quote.length <= 41);
+  assert.ok(!text.includes('Unity CLI')); assert.ok(text.includes('«…»'));
   await tick(); await agent.notifyInsight({ kind: 'held', job }); assert.equal(sent('sendMessage').length, 1);
 });
 
@@ -207,4 +207,25 @@ test('a failed send releases the report and does not retry within a minute', asy
   failPlain = true; await tick(); await tick();
   assert.equal(sent('sendMessage').length, 1); assert.equal(store.getJob(job.id).reportedRev, null);
   failPlain = false; assert.equal(store.claimNextReport().id, job.id);
+});
+
+test('draft quotes in reasons never leave, even secrets, banned words or an unclosed quote', async () => {
+  const secretLike = 'sk-abcdefghijklmnopqrstuvwxyz123456';
+  const job = stop('held', 'check_failed', { checks: { ok: false, results: [], reasons: [`citations: 각주 없는 문단이 1개예요: «${secretLike}…», 둘째 «모래게임즈 매출…»`, `repetition: 같은 문장이 반복돼요: «토큰 ${secretLike} 뒤에 » 가 섞여요…»`, `x: 끝이 열린 «${secretLike}`] } });
+  await agent.notifyInsight({ kind: 'held', job });
+  const text = sent('sendMessage')[0].payload.text;
+  assert.ok(!text.includes('sk-')); assert.ok(!text.includes('모래게임즈')); assert.ok(!text.includes('섞여요…')); assert.ok(text.includes('citations: 각주 없는 문단이 1개예요: «…»'));
+});
+
+test('a permanently failing report is given up after three tries and cannot block later reports', async () => {
+  const first = stop('held', 'check_failed', { checks: { ok: false, results: [], reasons: ['length: 짧아요'] } });
+  for (let i = 0; i < 3; i++) { const claimed = store.claimNextReport(); assert.equal(claimed.id, first.id); store.releaseReport(claimed.id, claimed.draftRev); }
+  assert.equal(store.claimNextReport(), null);
+  const later = stop('failed', 'too_few_sources'); assert.equal(store.claimNextReport().id, later.id);
+});
+
+test('a job whose send failed once waits behind fresh stops', async () => {
+  const a = stop('held', 'check_failed', { checks: { ok: false, results: [], reasons: ['a: x'] } });
+  const c = store.claimNextReport(); store.releaseReport(c.id, c.draftRev); assert.equal(c.id, a.id); const b = stop('held', 'check_failed', { checks: { ok: false, results: [], reasons: ['b: y'] } });
+  assert.equal(store.claimNextReport().id, b.id);
 });
