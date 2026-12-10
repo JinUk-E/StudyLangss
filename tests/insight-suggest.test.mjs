@@ -61,7 +61,9 @@ test('a suggestion is refused for links, code, @, dashes, blocked words, bad siz
   assert.deepEqual(check(ok), ok);
   assert.deepEqual(check({ name: ' 웹  접근성 점검 ', direction: '한 줄이에요\n두 줄이에요' }), { name: '웹 접근성 점검', direction: '한 줄이에요 두 줄이에요' });
   for (const bad of [{ ...ok, direction: 'https://x.example.org 참고' }, { ...ok, direction: 'www.x.org' }, { ...ok, direction: '[a](b)' }, { ...ok, direction: '`code` 예요' }, { ...ok, name: '@someone' }, { ...ok, direction: '앞 — 뒤' },
+    { ...ok, direction: 'phish.example.com 에서 받아요' }, { ...ok, name: 'login-bank.kr' }, { ...ok, direction: '숨은​글자예요' }, { ...ok, direction: 'bidi‮flip' }, { ...ok, direction: '/Users/jinuk/x 를 봐요' }, { ...ok, direction: 'a.b@example.org' }, { ...ok, direction: '연락은 010-1234-5678' }, { ...ok, direction: 'C:\\temp 폴더' },
     { ...ok, name: '모래게임즈 이야기' }, { ...ok, direction: 'ProjectHB 이야기' }, { ...ok, name: 'x'.repeat(41) }, { ...ok, name: 'a' }, { ...ok, direction: '' }, { ...ok, direction: 'd'.repeat(301) }, { name: 3, direction: 'x' }, null, { name: null }]) assert.equal(check(bad), null, JSON.stringify(bad));
+  for (const fine of ['Node.js 와 npm 쓰기', '버전 3.5 와 2.0 비교', 'Next.js 앱 점검']) assert.ok(check({ ...ok, direction: fine }), fine);
   assert.equal(check(ok, ['웹 접근성']), null);
   assert.equal(check(ok, ['다른 주제']) !== null, true);
 });
@@ -82,7 +84,7 @@ test('Nijika sends a pending suggestion silently with [등록][넘기기]; the t
   await offered('로컬 모델 보안 점검', '모델 파일과\n도구 권한을 정리해요');
   const [message] = sent();
   assert.equal(message.payload.disable_notification, true);
-  assert.equal(message.payload.text, '새 주제 제안: 로컬 모델 보안 점검 — 모델 파일과 도구 권한을 정리해요');
+  assert.equal(message.payload.text, '새 주제 제안: 로컬 모델 보안 점검\n모델 파일과 도구 권한을 정리해요'); assert.ok(!/[—–―]/.test(message.payload.text));
   const [row] = message.payload.reply_markup.inline_keyboard;
   assert.deepEqual(row.map(b => b.text), ['등록', '넘기기']); assert.ok(row.every(b => /^ins:[rn]:[A-Za-z0-9_-]{22}$/.test(b.callback_data)));
   calls.length = 0; await agent.sendInsightApprovals(); assert.equal(sent().length, 0);
@@ -269,4 +271,82 @@ test('the approval request lists the warnings: codes and short wording, five lin
   store.saveReview(clean.id, { title: '다른 제목이에요', summary: '요약이에요', body: '본문이에요 [1].', tags: [], sources: source });
   await agent.sendInsightApprovals();
   assert.ok(!sent()[0].payload.text.includes('주의 사항'));
+});
+
+// ---- review fixes
+
+const hang = signal => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+
+test('the suggestion call gives way to conversation and never touches the finished job', async () => {
+  let talking = false;
+  const upstream = fakeUpstream({ script: { suggest: signal => { talking = true; return hang(signal); } } }), job = queue();
+  const started = Date.now();
+  await runnerFor(upstream, { busy: () => talking }).tick();
+  assert.equal(store.getJob(job.id).state, 'stored'); assert.equal(store.listSuggestions().length, 0); assert.deepEqual(notices, []);
+  assert.ok(Date.now() - started < 3000); assert.equal(lock.held(), null);
+});
+
+test('with the weekly or open cap reached no model call is made for a suggestion', async () => {
+  for (const n of ['하나', '둘', '셋']) store.addSuggestion({ name: '주제 ' + n, direction: '방향' });
+  assert.equal(store.suggestionRoom(), false);
+  const upstream = fakeUpstream(), job = queue();
+  await runnerFor(upstream).tick();
+  assert.equal(store.getJob(job.id).state, 'stored'); assert.equal(upstream.calls.filter(c => c.messages[0].content.includes('새 주제 후보')).length, 0);
+});
+
+test('a fix is adopted only if its warning codes are a subset of the earlier ones', async () => {
+  const lengthWarn = () => ({ head: goodDraft().head, body: goodDraft().body.split('\n\n').slice(0, 16).join('\n\n') });   // warns: length only
+  const both = () => ({ head: goodDraft().head, body: lengthWarn().body + '\n\n멋져요 🎉 [1].' });                          // length + style
+  for (const [first, second, adopted] of [[lengthWarn, both, false], [both, lengthWarn, true]]) {
+    let drafts = 0; now += 24 * 3600000;
+    for (const j of store.listJobs()) if (j.state === 'stored') store.withdraw(j.id);
+    const job = queue('부분집합 ' + Math.random()), upstream = fakeUpstream({ script: { draft: () => draftText(drafts++ === 0 ? first() : second()) } });
+    await runnerFor(upstream).tick();
+    const done = store.getJob(job.id), body = JSON.parse(done.draft).body;
+    assert.equal(done.state, 'stored', done.failure); assert.equal(body.includes('🎉'), !adopted ? first === both : false);
+    assert.equal(body === second().body, adopted);
+  }
+});
+
+test('a title or summary that keeps a think marker is blocked; a finished think block is cut out first', async () => {
+  const { runGate } = await import('../lib/insight/gate.mjs'), { parseDraft } = await import('../lib/insight/writer.mjs');
+  const gate = head => runGate({ head: { ...goodDraft().head, ...head }, body: goodDraft().body, pack: [], leakGuard: { check: () => ({ ok: true }) } }).results.find(r => r.code === 'format');
+  assert.equal(gate({ title: '제목 <think>' }).level, 'fail'); assert.equal(gate({ summary: '요약 </think>' }).level, 'fail');
+  assert.equal(gate({ title: '멋진 제목 🎉' }).level, 'pass');
+  const parsed = parseDraft(`{"title":"<think>음</think>깔끔한 제목","summary":"요약이에요","tags":[]}\n\n본문이에요 [1].`);
+  assert.equal(parsed.head.title, '깔끔한 제목');
+  const open = parseDraft(`{"title":"<think>덜 끝난 제목","summary":"요약이에요","tags":[]}\n\n본문이에요 [1].`);
+  assert.equal(gate(open.head).level, 'fail');
+});
+
+test('the citation limit for bare paragraphs comes from the injected limits', async () => {
+  const { runGate } = await import('../lib/insight/gate.mjs'), { pack } = await import('./fixtures/insight-fixture.mjs');
+  const body = goodDraft().body + '\n\n각주가 없는 문단이에요 ' + '가'.repeat(30) + ' 끝이에요.';
+  const run = bareMax => runGate({ head: goodDraft().head, body, pack: pack(), leakGuard, limits: { ...LIMITS, bareMax } }).results.find(r => r.code === 'citations').level;
+  assert.equal(run(2), 'warn'); assert.equal(run(1), 'fail');
+});
+
+test('the owner screen listing shows an overdue suggestion as expired without closing it; the tick still removes the Telegram buttons', async () => {
+  await offered(); now += 8 * 86400000;
+  const routes = createInsightRoutes({ store, submitter: {}, runner: { status: () => ({}), kick() {} }, leakGuard, blocklistFile: null, syncWebhook: async () => ({}), origin: ORIGIN, clock });
+  const out = {}; await routes({ req: { user: { id: 'owner' }, url: '/x', headers: {} }, res: out, path: '/api/chat/insights/suggestions', method: 'GET', body: async () => ({}), json: (res, status, data) => { res.data = data; } });
+  assert.equal(out.data.suggestions[0].status, 'expired');
+  assert.equal(store.db.prepare('SELECT status FROM insight_suggestions').get().status, 'sent');
+  calls.length = 0; await agent.sendInsightApprovals();
+  assert.ok(calls.some(c => c.method === 'editMessageText' && c.payload.reply_markup.inline_keyboard.length === 0));
+  assert.equal(store.db.prepare('SELECT status FROM insight_suggestions').get().status, 'expired');
+});
+
+test('the whole job stays inside jobMs even when a model call hangs: draft stage and cross-check stage', async () => {
+  for (const script of [{ draft: hang }, { review: hang }]) {
+    now = Date.now() - 60000; const job = queue('시간 상한 ' + Object.keys(script)[0]);
+    const limits = { ...LIMITS, jobMs: 700, stageMs: { ...LIMITS.stageMs, draft: 60000, review: 60000, reviewParagraph: 60000, fix: 60000, outline: 60000, queries: 60000 } };
+    const started = Date.now(); lock ??= createBackgroundLock(); runners ??= [];
+    const runner = createResearchRunner({ upstream: fakeUpstream({ script }), search: async () => results.map(r => ({ ...r, url: r.url.replace('.example.org', `x${tagSeq++}.example.org`) })), fetchSource: async url => ({ ...await fetchSource(url.replace(/x\d+\.example/, '.example')), url }), store, clock: () => new Date(Date.now()), isBusy: () => false, lock, notify: async () => {} }, { leakGuard, auto: false, busyPollMs: 50, limits });
+    runners.push(runner);
+    await runner.tick();
+    assert.ok(Date.now() - started < limits.jobMs + 1500, `${Object.keys(script)[0]} took ${Date.now() - started}ms`);
+    assert.equal(store.getJob(job.id).state, 'failed'); assert.equal(store.getJob(job.id).failure, 'timeout'); assert.equal(lock.held(), null);
+    now += 3 * 24 * 3600000;
+  }
 });
