@@ -39,7 +39,7 @@ function setup({ pages = [page(1), page(2)], answers = {}, official = [], enable
     }
   };
   const byUrl = new Map(pages.map(p => [p.url, p]));
-  const fetchSource = async url => { const found = byUrl.get(url) || (official.includes(url) ? page(9, { url }) : null); if (!found) throw new Error('unreachable'); return found; };
+  const fetchSource = async url => { const found = byUrl.get(url) || (official.includes(url) ? page(9, { url, title: '공식 목록' }) : null); if (!found) throw new Error('unreachable'); return found; };
   const search = async query => { searched.push(query); return pages.map(p => ({ url: p.url, title: p.title, snippet: 's' })); };
   const events = [];
   const runner = createNewsRunner({ upstream, search, fetchSource, news, clock: () => clock.now, isBusy: busy, lock, leakGuard: createLeakGuard() }, { auto: false, busyPollMs: 10, onEvent: e => { events.push(e); return onEvent(e); } });
@@ -71,7 +71,7 @@ test('registered topics keep their autoCollect when planted, and the topic form 
   assert.equal(on('custom-a'), true); assert.equal(on('custom-b'), false);
   news.setAutoTopic('custom-b', { enabled: true, days: [1, 3] });
   assert.equal(on('custom-b'), true); assert.equal(news.topics().find(t => t.id === 'custom-b').autoCollect, true);
-  news.updateTopic('custom-b', { name: 'B', query: 'q', sourceUrls: [], theme: 'blue', autoCollect: false, revision: 1 });
+  news.updateTopic('custom-b', { name: 'B', query: 'q', sourceUrls: [], theme: 'blue', autoCollect: false, revision: 2 });   // setAutoTopic above already raised it
   assert.equal(on('custom-b'), false);
   const added = news.addTopic({ name: 'C', query: 'q', sourceUrls: [], theme: 'blue', autoCollect: true, requestId: '11111111-1111-4111-8111-111111111111' });
   assert.equal(on(added.topic.id), true);
@@ -358,4 +358,53 @@ test('owner API: view, settings, per-topic switch, run refusal and run history',
   await new Promise(r => setTimeout(r, 50));
   const runs = (await call('GET', '/api/chat/news/runs?topic=milan')).value.runs; assert.equal(runs.length, 1); assert.equal(runs[0].manual, true);
   assert.equal(await call('GET', '/api/chat/news/topics'), null);
+});
+
+test('the pack budget gives every page a fair share; official pages are capped at two and search articles still get in', async () => {
+  assert.ok(LIMITS.news.pageChars * LIMITS.news.sources <= LIMITS.news.packChars); assert.equal(LIMITS.news.officialMax, 2);
+  const long = 'x'.repeat(5000), articles = [1, 2, 3, 4].map(n => page(n, { text: `기사 ${n} ` + long }));
+  const officials = ['https://o1.example.org/n', 'https://o2.example.org/n', 'https://o3.example.org/n'];
+  const t = setup({ pages: articles, official: officials });
+  t.db.exec(`INSERT INTO news_topics VALUES ('custom-o','공식','공식','소식','${JSON.stringify(officials)}','blue',1,1,'ro','d','2026-01-01')`);
+  await t.runner.runNow('custom-o').done;
+  const prompt = t.calls.find(c => c.kind === 'write').user, sources = [...prompt.matchAll(/<<<SOURCE (\d+) \|/g)].length;
+  assert.equal(sources, 6); assert.equal(prompt.split('공식 목록').length - 1, 2);
+  assert.ok(articles.every(a => prompt.includes(a.title)));
+  assert.ok(!/<<<SOURCE \d+ [^>]*>>>\n<<<END/.test(prompt));
+  assert.equal(t.news.latestRun('custom-o').fresh, 6);
+});
+
+test('an original with no text left is refused as evidence', () => {
+  const pack = [{ n: 1, title: 'a', url: 'https://a.example.org/1', method: 'original', text: '', publishedAt: null }];
+  assert.equal(checkItems({ items: [{ text: '밀란이 이겼다.', sources: [1] }], pack }).kept.length, 0);
+});
+
+test('an existing delivery id for the slot ends the run before any model call', async () => {
+  const t = setup();
+  const old = t.news.publish({ topic: 'milan', deliveryId: 'milan:2026-12-11:stella', title: '이미 저장', body: '본문 [1]', reportDate: '2026-12-11', sources: [{ title: 'x', url: 'https://old.example.org/1' }] }).report;
+  await t.runner.tick();
+  assert.equal(t.calls.length, 0); assert.equal(t.news.latestRun('milan').reportId, old.id); assert.equal(t.news.latestRun('milan').state, 'done');
+});
+
+test('dates follow the slot, not the moment the model finished', async () => {
+  const t = setup({ now: '2026-12-11T00:50:00.000Z' });            // 09:50 KST, still the 12/11 06:00 slot
+  await t.runner.tick();
+  const [row] = reports(t.news), saved = t.news.get(row.id);
+  assert.equal(saved.reportDate, '2026-12-11'); assert.match(t.db.prepare('SELECT deliveryId FROM news_reports').get().deliveryId, /^milan:2026-12-11:stella$/);
+});
+
+test('a failing beginRun in «지금 확인» releases the lock and throws', () => {
+  const t = setup(); t.news.beginRun = () => { throw new Error('db'); };
+  assert.throws(() => t.runner.runNow('milan'), /db/);
+  assert.equal(t.lock.held(), null); assert.equal(t.runner.status().running, false);
+});
+
+test('switching a registered topic automatically bumps its revision; conversation yields do not count as failures', () => {
+  const t = setup(); const added = t.news.addTopic({ name: 'D', query: 'q', sourceUrls: [], theme: 'blue', autoCollect: true, requestId: '22222222-2222-4222-8222-222222222222' }).topic;
+  t.news.setAutoTopic(added.id, { enabled: false });
+  assert.equal(t.news.topics().find(x => x.id === added.id).revision, added.revision + 1);
+  assert.throws(() => t.news.updateTopic(added.id, { name: 'D', query: 'q', sourceUrls: [], theme: 'blue', autoCollect: true, revision: added.revision }), e => e.status === 409);
+  const now = t.clock.now;
+  for (const [slot, reason] of [['m1', 'model_error'], ['m2', 'busy'], ['m3', 'timeout'], ['m4', 'busy'], ['m5', 'model_error']]) { const id = t.news.beginRun({ topicId: 'milan', slot: 'manual:' + slot, now: new Date(now.getTime() + Number(slot[1]) * 1000) }); t.news.finishRun(id, { state: 'failed', reason, now }); }
+  assert.equal(t.news.failureStreak('milan'), 3);
 });

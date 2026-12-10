@@ -75,6 +75,8 @@ after(async()=>{if(child?.exitCode===null){const done=once(child,'exit');child.k
 test('news pages and API are owner-only; MCP uses a separate revocable credential and validates Origin',async()=>{
   for(const path of ['/chat/news/','/chat/news/app.js','/chat/news/report-format.js','/api/chat/news?topic=jpop','/api/chat/news/connection']) {assert.equal((await fetch(base+path)).status,401);assert.equal((await call(path,{name:'member'})).status,403);assert.equal((await call(path)).status,200);}
   assert.equal((await call('/api/chat/news/connection/token',{name:'member',method:'POST',value:{}})).status,403);
+  for(const [path,method] of [['/api/chat/news/auto','GET'],['/api/chat/news/auto','PUT'],['/api/chat/news/auto/milan','PUT'],['/api/chat/news/auto/milan/run','POST'],['/api/chat/news/runs?topic=milan','GET']])assert.equal((await call(path,{name:'member',method,value:method==='GET'?undefined:{}})).status,403,path);
+  assert.equal((await call('/api/chat/news/auto')).status,200);assert.equal((await call('/api/chat/news/runs?topic=milan')).status,200);
   assert.equal((await call('/api/chat/news/topics',{name:'member',method:'POST',value:custom})).status,403);
   assert.equal((await call('/api/chat/news/topics',{method:'POST',value:custom,headers:{Origin:'https://evil.example'}})).status,403);
   const created=await call('/api/chat/news/topics',{method:'POST',value:custom});assert.equal(created.status,201);const added=(await created.json()).topic;
