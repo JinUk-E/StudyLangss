@@ -20,8 +20,17 @@ const PARAGRAPHS = [
   '남은 질문도 있어요. 모델의 크기보다 데이터의 품질이 체감 성능을 좌우한다는 연구팀의 정리가 앞으로도 맞을지는 더 지켜봐야 해요 [1]. 교육 현장으로 번지는 흐름이 실제 학습 효과로 이어지는지도 확인이 필요해 보여요 [3].',
   '정리하면, 로컬 모델은 가까워졌지만 조심할 점도 함께 따라와요 [4]. 속도와 편의, 그리고 안전한 설정을 같이 챙기는 쪽이 좋은 출발점이라고 생각해요 [1][4].'
 ];
+const MORE = [
+  '자료마다 강조하는 지점이 조금씩 달라서, 하나씩 나눠 읽어 보면 그림이 더 또렷해져요. 첫 번째 자료는 성능과 메모리 이야기에 무게를 두고 있고, 연구팀이 데이터의 질을 따로 짚었다는 점이 눈에 띄어요 [1]. 이런 접근은 숫자보다 맥락을 함께 보라는 제안으로 읽혀요 [1].',
+  '두 번째 자료는 실제로 쓰는 사람의 입장에 가까워요. 개인정보가 밖으로 나가지 않는다는 안심이 첫 번째 이유로 꼽히고, 그다음으로 전력과 소음 같은 생활 속 불편이 이어져요 [2]. 이 순서가 사용자들이 느끼는 우선순위를 보여 준다고 생각해요 [2].',
+  '세 번째 자료에서는 사람과 모임이 주인공이에요. 처음에는 서툴던 참가자들이 서로 돕는 분위기 속에서 빠르게 익숙해졌다고 하고, 도구가 이 과정을 거들었다는 설명이 붙어요 [3]. 기술보다 함께 배우는 환경이 먼저라는 이야기로 들려요 [3].',
+  '조금 더 일상적인 장면으로 옮겨 볼게요. 집에서 문서를 정리하거나 아이디어를 다듬을 때 바깥으로 내용이 나가지 않는다는 점은 생각보다 큰 안도감을 준다고 해요 [2]. 이런 심리적 편안함은 숫자로 잘 드러나지 않지만 선택에 영향을 준다고 보여요 [2].',
+  '배우는 과정에서 생기는 작은 성공도 중요해 보여요. 처음 모델이 한 문장을 돌려주는 순간을 경험한 사람들은 다음 단계로 넘어갈 용기를 얻는다고 해요 [3]. 모임 운영자가 이런 순간을 일부러 만들어 준다는 점도 인상적이에요 [3].',
+  '반대편의 걱정도 함께 놓아 볼게요. 내려받은 모델 파일의 출처를 따지지 않는 습관은 쉽게 굳어지고, 한 번 굳으면 되돌리기 어렵다는 지적이 있어요 [4]. 그래서 작은 확인 절차를 처음부터 넣는 편이 낫다고 설명해요 [4].',
+  '네 번째 자료는 가장 조심스러운 목소리를 담고 있어요. 편리함이 커질수록 확인하지 않은 파일과 문서를 믿는 습관이 위험해질 수 있다고 하고, 그래서 설계 단계에서 권한을 좁히라고 권해요 [4]. 이 부분은 앞으로도 계속 지켜볼 대목이에요 [4]. 작은 습관 하나가 큰 사고를 막아 줄 수 있다고 해요 [4].'
+];
 export const goodDraft = () => {
-  const body = [PARAGRAPHS[0], '## 숫자로 본 흐름', PARAGRAPHS[1], PARAGRAPHS[2], '## 사람들의 변화', PARAGRAPHS[3], PARAGRAPHS[4], PARAGRAPHS[5], PARAGRAPHS[6], PARAGRAPHS[7], '## 해석과 남은 질문', PARAGRAPHS[8], PARAGRAPHS[9], PARAGRAPHS[10]].join('\n\n');
+  const body = [PARAGRAPHS[0], '## 숫자로 본 흐름', PARAGRAPHS[1], PARAGRAPHS[2], '## 사람들의 변화', PARAGRAPHS[3], PARAGRAPHS[4], PARAGRAPHS[5], PARAGRAPHS[6], PARAGRAPHS[7], ...MORE, '## 해석과 남은 질문', PARAGRAPHS[8], PARAGRAPHS[9], PARAGRAPHS[10]].join('\n\n');
   return { head: { title: '로컬 언어 모델, 이제 생활 속으로', summary: '개인 컴퓨터에서 도는 언어 모델이 왜 가까워졌는지, 무엇을 조심해야 하는지 자료로 정리했어요.', tags: ['로컬AI', '언어모델'] }, body };
 };
 export const draftText = ({ head, body }) => `${JSON.stringify(head)}\n\n${body}`;
@@ -39,6 +48,7 @@ export function fakeUpstream({ queries = ['로컬 언어 모델 동향', '로컬
       if (system.includes('사실 확인 검수자')) reply = script.review?.(signal, messages) ?? review ?? JSON.stringify({ claims: [{ sentence: '문장', sourceIds: [1], support: 'yes' }], invented: [], private: [] });
       else if (system.includes('검색어를 3~6개')) reply = script.queries?.(signal, messages) ?? JSON.stringify({ queries });
       else if (system.includes('논점 한 문장과 문단 개요')) reply = script.outline?.(signal, messages) ?? JSON.stringify(thesis === null ? { thesis: null, outline: [] } : { thesis, outline: [{ heading: '현황', points: ['조사'], sourceIds: [1] }, { heading: '주의', points: ['보안'], sourceIds: [4] }] });
+      else if (system.includes('새 주제 후보')) reply = script.suggest?.(signal, messages) ?? JSON.stringify({ name: null });
       else reply = script.draft?.(signal, messages) ?? draft;
       reply = await reply;
       yield { message: { content: reply }, done: false };

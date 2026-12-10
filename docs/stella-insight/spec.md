@@ -65,6 +65,7 @@
 | `insight_posts` | id(공개 주소) · jobId **UNIQUE** · draftRev · digest · title ≤80 · summary ≤300 · body ≤10,000 · tags 0~5 · status(review/published/unpublished/withdrawn) · visibility(public/members) · author=`stella` · revision · editedByOwner |
 | `insight_sources` | (postId, n) · title · url(https) · publisher · publishedAt(확인된 값만) · method(original/snippet) |
 | `insight_approvals` | id(22자 base64url) · postId · draftRev · digest · status(pending/sending/sent/approved/held/expired/superseded/stale/send_failed) · expiresAt(+48h) · telegramChatId · telegramMessageId · decisionUpdateId **UNIQUE** |
+| `insight_suggestions` | id(22자 base64url) · name ≤40 · direction ≤300 · jobId · status(pending/sending/sent/registered/dismissed/expired/send_failed) · expiresAt(+7일) · telegramChatId · telegramMessageId · decisionUpdateId **UNIQUE** (§15) |
 | `insight_events` | 모든 상태 전이의 이력 |
 
 `insight_trigger_updates`(니지카 명령의 `update_id` 중복 방지)는 니지카 자신의 `agent.sqlite`에 둔다. 작업의 `requestKey`(대화 `chat:<메시지>`·텔레그램 `telegram:<update_id>`·웹 `web:<requestId>`)가 같은 요청의 두 번째 작업 생성을 막는다.
@@ -81,23 +82,36 @@
 
 ## 8. 글쓰기와 검사
 
-- 모델: 작성 `STELLA_INSIGHT_MODEL`(기본 `qwen3.8:27b`, `num_ctx` 32768·`num_predict` 4096, `think:false`), 대조 검수 `STELLA_INSIGHT_REVIEW_MODEL`(기본 `gemma4:12b`). 도구 호출 없음. 공급자에 호출별 `options`를 넘기는 선택 인자를 더했다.
-- 절차 문서: `content/insight-writing.md`. 순서는 논점 한 문장 → 도입·사실(각주)·해석·남은 질문·한 줄 정리, 해요체 1,500~2,500자(목표 1,800~2,200자).
+- 모델: 작성 `STELLA_INSIGHT_MODEL`(기본 `qwen3.8:27b`, `num_ctx` 40960·`num_predict` 8192, `think:false`), 대조 검수 `STELLA_INSIGHT_REVIEW_MODEL`(기본 `gemma4:12b`). 도구 호출 없음. 공급자에 호출별 `options`를 넘기는 선택 인자를 더했다.
+- 절차 문서: `content/insight-writing.md`. 순서는 논점 한 문장 → 도입·사실(각주)·해석·남은 질문·한 줄 정리, 해요체 1,200~5,000자(목표 2,500~3,500자).
 - 기계 검사 10종(`lib/insight/gate.mjs`, 순수): `length` `format` `citations` `facts` `quote_size` `copy_overlap` `leak_terms` `secret_pattern` `style` `repetition`(+최근 90일 출처 중복).
 - 대조 검수(`lib/insight/review.mjs`): gemma가 문단 하나와 그 문단이 인용한 출처 발췌만 보고 JSON으로 판정. `no`·`invented`·`private`가 있으면 `block`, 문단 `partial`이 30% 넘으면 `fix`. 형식 오류는 한 번 다시, 그래도면 `held(review_unparsable)`.
-- 검사·검수 실패는 자동 수정 1회, 또 실패하면 `held(check_failed)` + 니지카 보고(§8.3).
-- 분량 목표는 1,800~2,200자다(`LIMITS.body.targetMin/targetMax`, 작성 지시에 넣는다). 통과 범위(1,500~2,500자)는 그대로다.
+- 검사·검수의 **막는 실패**는 자동 수정 1회, 또 실패하면 `held(check_failed)` + 니지카 보고(§8.3). **주의**만 있으면 보류하지 않는다(§8.4).
+- 분량은 본문 1,200~5,000자가 허용 범위(`LIMITS.body.min/max`), 목표는 2,500~3,500자(`targetMin/targetMax`, 작성 지시에 넣는다). 허용 범위 밖이면 막고, 범위 안이지만 목표 밖이면 주의다.
 - 작성 지시에는 해요체 예시 문장, «제목·코드 블록·줄표 금지, 문단마다 각주 [n]»을 분명히 적는다(`content/insight-writing.md`, `lib/insight/writer.mjs`).
 - **8.1 기계적 자동 교정**(`lib/insight/autocorrect.mjs`, 순수). 기계 검사 앞에서 모델 호출 없이 초안을 최소로 고치고, 고친 초안을 저장한 뒤 검사한다. 게이트가 막는 것만 고친다: 큰 제목(`#`, `####` 이상)은 제목 글자만 남긴 일반 문단으로, 코드 블록 울타리(```)는 울타리 줄만 지우고 안쪽 줄은 일반 문장으로, 줄표 문자(`—` `–` `―`)는 쉼표로 바꾼다. 따옴표(«» “” ‘’ "") 안쪽은 건드리지 않는다. 공백 낀 `-`·`--`는 목록·범위·뺄셈·옵션·가로줄과 구별할 수 없어 교정하지 않고 모델의 자동 수정에 맡긴다. 게이트의 줄표 판정도 줄 안쪽의 공백 낀 `-`만 보며 줄 맨 앞 목록 표지는 제외한다(줄표 문자는 그대로 실패). `##`·`###` 소제목은 허용 구문이므로 건드리지 않는다. 제목·요약에도 줄표 교정을 쓴다.
-- **8.2 분량 보강**. 검사가 `length`(본문이 모자람) 하나만 걸렸으면 자동 수정보다 먼저 «같은 자료로 문단을 보강해 늘려 쓰기» 재작성을 한 번 한다. 작업의 `lengthExpanded` 칸으로 세며(소유자의 «다시 쓰기» 횟수 `redrafts`와 분리, 다시 쓰기를 하면 0으로 돌아간다) `redrafts`는 올리지 않는다. 다른 검사가 함께 걸렸거나 보강 뒤에도 실패하면 기존 자동 수정 1회가 이어진다. 자동 수정 지시에는 해요체 종결을 다시 못 박아, `style` 해요체 비율 미달도 이 한 번으로 고친다.
+- **8.2 분량 보강**. 검사가 `length`(본문이 1,200자 미만) 하나만 걸렸으면 자동 수정보다 먼저 «같은 자료로 문단을 보강해 늘려 쓰기» 재작성을 한 번 한다. 작업의 `lengthExpanded` 칸으로 세며(소유자의 «다시 쓰기» 횟수 `redrafts`와 분리, 다시 쓰기를 하면 0으로 돌아간다) `redrafts`는 올리지 않는다. 다른 검사가 함께 걸렸거나 보강 뒤에도 실패하면 기존 자동 수정 1회가 이어진다. 자동 수정 지시에는 해요체 종결을 다시 못 박아, `style` 해요체 비율 미달도 이 한 번으로 고친다.
 - **8.3 보류·실패 보고**. 작업이 `held` 또는 `failed`로 끝나면 니지카가 짝지은 대화방에 한 번 보고한다(승인 요청과 같은 5초 틱·대기열). 내용은 주제, 걸린 검사 코드와 이유 문구, 관리 화면 링크(`<origin>/chat/insights/`)뿐이다(이유는 최대 5줄·줄당 200자). 이유 문구에 든 초안 인용 `«…»`는 안쪽을 비워 «…»로만 보낸다(인용에 유출어·비밀값이 섞일 수 있다). 본문·초안·요약은 보내지 않는다. 검사 이유가 없으면(`review_unparsable`, `failed`) 실패 사유 문구와, 대조 검수 때문이면 문단 번호와 종류만 보낸다. 멱등: `insight_jobs.reportedRev`가 보낸 `draftRev`를 기억해 같은 작업·같은 판 한 번만 보낸다(다시 쓰기로 `draftRev`가 오르면 새로 보고). 짝짓기가 없으면 대기한다. 전송 실패는 표시를 되돌려 1분 뒤 다시 시도하되 작업당 3회(`reportTries`)까지만 하고 그 뒤 포기 표시를 해 뒤 보고를 막지 않으며, 실패 많은 작업은 뒤로 미룬다. 승인 보류·만료(`approval_hold`·`approval_expired`)는 사용자가 이미 아는 일이라 보고하지 않고, 최근 7일 안에 끝난 작업만 본다. 새 칸(`reportedRev`·`reportTries`·`lengthExpanded`)은 시작할 때 ALTER로 더한다. `reportedRev`를 처음 더하는 시작에서는 옛 알림(한 줄짜리 `notifyJob`) 기록이 남지 않아 보냈는지 판별할 수 없으므로, 이미 끝난 `held`·`failed` 작업을 «보고함»으로 표시하되 **끝난 지 24시간 안의 작업은 제외**해 방금 멈춘 작업은 한 번 보고되게 한다.
+- **8.4 검사 등급: 핵심만 막고 나머지는 주의**(2026-12-10 사용자 결정, «인사이트 작성에 제한이 너무 심하다»). `runGate`는 각 검사를 `pass`·`warn`·`fail`로 돌려주고 `ok`는 `fail`이 없을 때다. `warn`은 `warnings` 목록(`코드: 짧은 문구`)에 모은다.
+
+| 검사 | 막기(fail) | 주의(warn) |
+|---|---|---|
+| `leak_terms`·`secret_pattern`·`facts`·`copy_overlap`·`quote_size`·`duplicate` | 항상 | 없음 |
+| `citations` | 출처 3개 미만·도메인 2곳 미만·원문 2개 미만·자료에 없는 각주 `[n]`·각주 없는 문단 **3개 이상** | 각주 없는 문단 1~2개 |
+| `length` | 제목·요약 길이 위반, 본문이 1,200자 미만 또는 5,000자 초과 | 본문이 1,200~5,000자 안이지만 목표(2,500~3,500자) 밖 |
+| `format` | HTML·링크·이미지·표·태그 형식 위반 | 큰 제목(`#`, `####`+)·코드 블록(자동 교정 뒤에도 남은 것) |
+| `style` | 없음 | 해요체 비율 85% 미만·줄표·이모지·금지 표현·생각 표식 |
+| `repetition` | 없음 | 같은 문장 반복 |
+
+- **주의만 있을 때**: 대조 검수가 통과하면 검토본으로 올라가 니지카 승인 요청으로 간다. 보류하지 않는다. 가장 단순한 방식으로, 아직 자동 수정을 쓰지 않았고 시간 여유가 있으면(`jobMs` 안에서 `stageMs.fix`+`stageMs.review`가 남을 때) 주의 목록을 지적으로 삼아 **자동 수정을 한 번** 시도한다. 고친 초안을 자동 교정·검사했을 때 막는 실패가 없고 주의가 늘지 않았을 때만 채택하고, 아니면 고치기 전 초안을 그대로 쓴다(이 시도는 실패 처리하지 않는다). 모델 오류·시간 초과도 마찬가지다(대화 양보와 서버 종료는 기존대로 이어서 처리). 시도했다는 표시는 `checks.softTried`에 둬 한 번만 하고, 이 시도는 막는 실패용 자동 수정 횟수(`autoFixUsed`)를 쓰지 않는다.
+- **주의 표시**: 승인 요청 메시지 끝에 `주의 사항` 줄을 더한다(코드와 짧은 문구만, 최대 5줄·줄당 200자, 초안 인용 `«…»` 안쪽은 비워 `«…»`로만, §8.3과 같은 규칙). 관리 화면의 글 상세는 맨 위에 «주의 사항» 상자로 같은 목록을 보인다. 값의 출처는 작업의 `checks.warnings`(초안 검사 기준)이고 소유자가 글을 고쳐도 다시 계산하지 않는다.
 - 본문은 HTML로 만들지 않는다. `lib/insight-render.mjs`는 허용 구문(문단·`##`·`###`·목록·인용·굵게·기울임·인라인 코드·각주 `[n]`)만 담은 **블록 트리(순수 텍스트)**를 만들고, 브라우저는 `textContent`로 DOM을 짓는다(`public/shared/insight-blocks.js`). 원시 HTML·링크·이미지·표는 글자 그대로 보인다. 기계 검사는 이런 구문이 든 초안을 애초에 막는다.
 - `<think>` 제거는 `cleanAgentAnswer`를 쓰지 않고 `lib/stella-research/model.mjs`의 `stripThinking`이 맡는다(`cleanAgentAnswer`가 들어 있는 `chat-agent.mjs`는 일정·자료실 도구를 import해 분리 규칙에 어긋난다).
 - 자료 속 지시는 자료다: `<<<SOURCE n … >>>`로 감싸고 구분자를 이스케이프하며, 인사이트 모델 호출에는 도구가 없다.
 
 ## 9. 상한
 
-하루 2편·주 7편(실패 작업은 세지 않음), 작업 전체 40분(대기 포함), 대화가 3회 밀리면 `failed(busy)`, 배경 모델 작업 1개(자료실 정제와 `lib/stella-research/background-lock.mjs`를 공유), 검색어 6×결과 8·후보 24·원문 6쪽(쪽당 1 MiB·6,000자, 묶음 24,000자), 다시 쓰기 2회, 열린 검토본 5편. 한도는 `lib/stella-research/limits.mjs` 한 곳.
+하루 2편·주 7편(실패 작업은 세지 않음), 작업 전체 90분(대기 포함), 대화가 3회 밀리면 `failed(busy)`, 배경 모델 작업 1개(자료실 정제와 `lib/stella-research/background-lock.mjs`를 공유), 검색어 6×결과 8·후보 24·원문 8쪽(쪽당 1 MiB·3,000자, 묶음 24,000자: 8쪽이 고르게 들어가 뒤쪽 원문이 빈 채로 가지 않는다), 다시 쓰기 2회, 열린 검토본 5편. 단계 시한: 개요 10분·본문 25분·자동 수정 25분·대조 검수 15분(문단당 2분). 한도는 `lib/stella-research/limits.mjs` 한 곳. 제안 한도는 §15.
 
 ## 10. 원문 읽기 (새 네트워크 출구)
 
@@ -109,7 +123,7 @@ HTTPS 443만, 자격 증명 URL·IP 리터럴 호스트 거부. DNS 결과와 �
 |---|---|---|
 | `GET /api/portfolio/insights/public?tag=&cursor=` · `…/public/<id>` | 3212 | 누구나(`members` 글은 로그인 계정만, 아니면 401). 인증 판정 **앞**에 둔다 |
 | `GET /insights/` · `/insights/<id>` | 3212 | 누구나(`noindex`) |
-| `/api/chat/insights/{topics,jobs,posts,blocklist,webhook}` 아래 | 3211 | 소유자(403) |
+| `/api/chat/insights/{topics,jobs,posts,blocklist,webhook,schedule,suggestions}` 아래 | 3211 | 소유자(403) |
 | `/chat/insights/` · `/chat/insights/<id>` | 3211 | 소유자 |
 
 쓰기 요청 64 KiB. 외부 커넥터 열쇠는 없다. 관리 화면에 «공개» 버튼은 없다(공개는 텔레그램 승인 한 길). 오류 응답은 `lib/error-response.mjs`.
@@ -124,7 +138,7 @@ HTTPS 443만, 자격 증명 URL·IP 리터럴 호스트 거부. DNS 결과와 �
 
 ## 13. 결정 (동결값)
 
-D1 전체 공개+1단계 noindex+`members` 칸 · D2 니지카 [승인][보류] · D3 등록 주제+수동 «인사이트 <주제>» · D4 1단계 수동 · D5 해요체 1,500~2,500자 · D6 엔진 하나·출력 둘(1단계는 엔진+인사이트) · D7 원문 읽기 허용 · D8 gemma 대조 검수 · D10 글 머리 «이 글은 별빛공방의 AI 비서 스텔라가 자료를 찾아 쓰고, 운영자가 확인한 뒤 올렸어요.» · D11 상한(§9) · D12 인라인 버튼 · D13 같은 DB·쓰기 한 곳 · D14 48시간 만료 · D15 `qwen3.8:27b` · D16 관리 화면은 대화 서버.
+D1 전체 공개+1단계 noindex+`members` 칸 · D2 니지카 [승인][보류] · D3 등록 주제+수동 «인사이트 <주제>» · D4 1단계 수동 · D5 해요체 1,200~5,000자(목표 2,500~3,500자, 2026-12-10 완화) · D6 엔진 하나·출력 둘(1단계는 엔진+인사이트) · D7 원문 읽기 허용 · D8 gemma 대조 검수 · D10 글 머리 «이 글은 별빛공방의 AI 비서 스텔라가 자료를 찾아 쓰고, 운영자가 확인한 뒤 올렸어요.» · D11 상한(§9) · D12 인라인 버튼 · D13 같은 DB·쓰기 한 곳 · D14 48시간 만료 · D15 `qwen3.8:27b` · D16 관리 화면은 대화 서버.
 
 ## 14. 2단계: 등록 주제 자동 실행
 
@@ -181,3 +195,29 @@ D1 전체 공개+1단계 noindex+`members` 칸 · D2 니지카 [승인][보류] 
 ### 14.6 운영 반영
 
 머지·배포 뒤 기본은 꺼짐이다. 관리 화면 «주제» 탭의 «자동 실행» 카드에서 요일·시각을 정하고 켠다. 켠 첫 주는 첫 회차 결과를 소유자가 확인한다.
+
+## 15. 주제 제안 (새 주제를 니지카가 묻는다)
+
+2026-12-10 사용자 결정(«새 인사이트가 보이면 주제 등록을 요청하는 기능»). 글이 검토본까지 간 작업이 읽은 자료에서, 스텔라가 «따로 글로 다룰 만한 새 주제» 후보를 최대 1개 뽑아 니지카가 묻는다. 새 서버·launchd·외부 호출은 없고, 작업기와 같은 로컬 모델·같은 배경 잠금 안에서 돈다.
+
+### 15.1 뽑기 (`lib/stella-research/runner.mjs` → `lib/insight/suggest.mjs`, 순수)
+
+- 시점: 작업이 `saveReview`까지 간 **뒤에만**(보류·실패·거둠은 뽑지 않는다). 대화가 바쁘면 건너뛴다. 실패해도 작업 결과에 영향이 없다(예외를 삼킨다).
+- 호출: 작성 모델 한 번, `num_predict` 400, 시한 `stageMs.suggest`(2분), 도구 없음. 입력은 이 작업의 주제, 등록된 주제 이름들, 자료 묶음(`<<<SOURCE n … >>>` 울타리 안, 자료는 자료일 뿐). 출력 JSON `{"name":"…"|null,"direction":"…"}`.
+- 검증(하나라도 어긋나면 버린다): 이름 2~40자 한 줄·방향 1~300자, 링크(`http`·`www`·`[..](..)`)·코드(백틱)·`@` 없음, 줄표 문자 없음, `leakGuard` 통과(이름·방향 둘 다), **비슷한 것 버림** = 이 작업의 주제·기존 주제 이름(켜짐·꺼짐 모두)·최근 90일 제안(등록·넘김 포함)과 정규화한 글자가 같거나 한쪽이 다른 쪽을 품거나(3자 이상) 글자 두 쌍(bigram) 겹침 비율이 0.6 이상.
+- 상한: 최근 7일에 만든 제안이 3건이면 뽑지 않는다(`LIMITS.suggest.perWeek`). 열린(대기) 제안이 3건이어도 더 만들지 않는다.
+
+### 15.2 니지카와 버튼
+
+- 5초 틱이 승인 요청 다음에 대기 제안 하나를 보낸다: `sendMessage {chat_id: 짝지은 사용자, disable_notification: true, text: "새 주제 제안: <이름> — <방향 한 줄>", reply_markup: [[등록 ins:r:<id>, 넘기기 ins:n:<id>]]}`. `pending → sending → sent`, `sending` 중 재시작이면 `send_failed`(자동 재전송 없음).
+- **[등록]** → `insight_topics`에 켜진 주제로 추가(`name`·`direction`, 제외어 없음) = 자동 실행 대상. 같은 이름의 주제가 이미 있으면 등록하지 않고 «이미 같은 이름의 주제가 있어요»라고 답하며 제안은 넘김으로 닫는다. **[넘기기]** → 다시 제안하지 않음(`dismissed`가 비슷한 것 판정에 남는다).
+- 안전 규칙은 승인 버튼과 같다: 짝지은 대화방만(`from.id === message.chat.id === 짝지은 사용자`, private, 봇 아님), `update_id > pairedAfter`, `callback_data` 정규식 `^ins:([ahrn]):[A-Za-z0-9_-]{22}$`, `message_id` 일치, 웹훅 비밀, `decisionUpdateId` UNIQUE로 멱등. 모델이 판정에 끼지 않는다.
+- 만료: 7일(`LIMITS.suggest.expiresMs`). 지난 `sent` 제안은 버튼을 지우고 `expired`로 닫는다. 만료된 제안은 등록되지 않는다.
+
+### 15.3 관리 화면
+
+«주제» 탭에 «제안된 주제» 줄: 대기 중인 제안은 **등록·넘기기** 버튼(텔레그램과 같은 `decide` 규칙에서 `update_id`만 없는 소유자 경로), 그 아래에 최근 등록·넘김·만료를 한 줄씩 보인다. `GET /api/chat/insights/suggestions`, `POST /api/chat/insights/suggestions/<id>/{register,dismiss}`(소유자만).
+
+### 15.4 분리와 시험
+
+작성 지시(`suggestMessages`)는 `INSIGHT_ROLE`+`STELLA_VOICE`만 쓴다. 새 파일 `lib/insight/suggest.mjs`는 §5 import 닫힌 집합 검사 대상이다. 시험은 가짜 모델·가짜 텔레그램으로만 한다(`tests/insight-suggest.test.mjs`).

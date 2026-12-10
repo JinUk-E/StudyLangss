@@ -1,0 +1,272 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTelegramAgent } from '../lib/telegram-agent.mjs';
+import { createInsightsStore } from '../lib/insights-store.mjs';
+import { createInsightSubmitter } from '../lib/insight/trigger.mjs';
+import { createInsightRoutes } from '../lib/insight-routes.mjs';
+import { createResearchRunner } from '../lib/stella-research/runner.mjs';
+import { createBackgroundLock } from '../lib/stella-research/background-lock.mjs';
+import { createLeakGuard } from '../lib/stella-research/leak-guard.mjs';
+import { buildPack } from '../lib/stella-research/pack.mjs';
+import { LIMITS } from '../lib/stella-research/limits.mjs';
+import { similar, checkSuggestion } from '../lib/insight/suggest.mjs';
+import { goodDraft, draftText, fakeUpstream, SOURCE_TEXTS } from './fixtures/insight-fixture.mjs';
+
+const ORIGIN = 'https://starlightforge.duckdns.org';
+const leakGuard = createLeakGuard();
+let dir, store, agent, calls, secret, now, seq, nextMessage;
+const clock = () => new Date(now);
+const sent = () => calls.filter(c => c.method === 'sendMessage');
+const msg = (id, user, text) => ({ update_id: id, message: { from: { id: user }, chat: { id: user, type: 'private' }, text } });
+const press = (id, data, { user = 42, chat = user, type = 'private', bot = false, messageId = 100 } = {}) => ({ update_id: id, callback_query: { id: 'cb' + id, from: { id: user, is_bot: bot }, message: { message_id: messageId, chat: { id: chat, type } }, data } });
+const source = [{ n: 1, title: '자료', url: 'https://alpha.example.org/a', method: 'original' }];
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'ins-suggest-')); now = Date.parse('2026-12-10T03:00:00Z'); seq = 0; calls = []; nextMessage = 100;
+  store = createInsightsStore({ file: join(dir, 'i.sqlite'), clock });
+  const api = async (_t, method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'getMe') return { is_bot: true, username: 'Bochi_j_bot' };
+    if (method === 'setWebhook') { secret = payload.secret_token; return true; }
+    if (method === 'getWebhookInfo') return { url: ORIGIN + '/api/chat/telegram/webhook', allowed_updates: ['message', 'callback_query'] };
+    return method === 'sendMessage' && payload.reply_markup ? { message_id: nextMessage++ } : {};
+  };
+  agent = createTelegramAgent({ directory: dir, keychain: { read: async () => 'token' }, upstream: {}, planner: {}, insights: { store, submitter: createInsightSubmitter({ store, leakGuard }), origin: ORIGIN }, api });
+  const pair = await agent.connect(ORIGIN);
+  await agent.update(secret, msg(1, 42, `/start ${pair.code}`));
+  calls.length = 0;
+});
+afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+
+/** A suggestion that has been sent to Telegram as message 100. */
+async function offered(name = '로컬 모델 보안 점검', direction = '모델 파일과 도구 권한을 어떻게 다루는지 정리해요') {
+  now += 1000; const row = store.addSuggestion({ name, direction });
+  await agent.sendInsightApprovals(); return row;
+}
+
+test('similarity: same letters, containment and most shared letter pairs count; unrelated names do not', () => {
+  assert.ok(similar('로컬 AI 모델', '로컬ai모델'));
+  assert.ok(similar('유니티 빌드 자동화', '유니티 빌드'));
+  assert.ok(similar('로컬 언어 모델 보안', '로컬 언어 모델 동향'));
+  assert.ok(!similar('로컬 언어 모델', '웹 접근성 점검'));
+  assert.ok(!similar('', '로컬'));
+});
+
+test('a suggestion is refused for links, code, @, dashes, blocked words, bad sizes and look-alikes', () => {
+  const ok = { name: '웹 접근성 점검', direction: '키보드만으로 쓸 수 있는지 살펴보는 방법이에요' };
+  const check = (raw, taken = []) => checkSuggestion(raw, { leakGuard, taken });
+  assert.deepEqual(check(ok), ok);
+  assert.deepEqual(check({ name: ' 웹  접근성 점검 ', direction: '한 줄이에요\n두 줄이에요' }), { name: '웹 접근성 점검', direction: '한 줄이에요 두 줄이에요' });
+  for (const bad of [{ ...ok, direction: 'https://x.example.org 참고' }, { ...ok, direction: 'www.x.org' }, { ...ok, direction: '[a](b)' }, { ...ok, direction: '`code` 예요' }, { ...ok, name: '@someone' }, { ...ok, direction: '앞 — 뒤' },
+    { ...ok, name: '모래게임즈 이야기' }, { ...ok, direction: 'ProjectHB 이야기' }, { ...ok, name: 'x'.repeat(41) }, { ...ok, name: 'a' }, { ...ok, direction: '' }, { ...ok, direction: 'd'.repeat(301) }, { name: 3, direction: 'x' }, null, { name: null }]) assert.equal(check(bad), null, JSON.stringify(bad));
+  assert.equal(check(ok, ['웹 접근성']), null);
+  assert.equal(check(ok, ['다른 주제']) !== null, true);
+});
+
+test('weekly cap of three, open cap, and expiry after seven days', () => {
+  const first = store.addSuggestion({ name: '주제 하나', direction: '방향' });
+  assert.equal(new Date(first.expiresAt) - new Date(first.createdAt), LIMITS.suggest.expiresMs);
+  store.addSuggestion({ name: '주제 둘', direction: '방향' }); store.addSuggestion({ name: '주제 셋', direction: '방향' });
+  assert.equal(store.addSuggestion({ name: '주제 넷', direction: '방향' }), null);
+  now += 8 * 86400000;
+  assert.equal(store.expireSuggestions().length, 0);
+  assert.deepEqual(store.listSuggestions().map(s => s.status), ['expired', 'expired', 'expired']);
+  assert.ok(store.addSuggestion({ name: '주제 다섯', direction: '방향' }));
+  assert.ok(store.recentSuggestionNames().includes('주제 하나'));
+});
+
+test('Nijika sends a pending suggestion silently with [등록][넘기기]; the text holds only the name and one line', async () => {
+  await offered('로컬 모델 보안 점검', '모델 파일과\n도구 권한을 정리해요');
+  const [message] = sent();
+  assert.equal(message.payload.disable_notification, true);
+  assert.equal(message.payload.text, '새 주제 제안: 로컬 모델 보안 점검 — 모델 파일과 도구 권한을 정리해요');
+  const [row] = message.payload.reply_markup.inline_keyboard;
+  assert.deepEqual(row.map(b => b.text), ['등록', '넘기기']); assert.ok(row.every(b => /^ins:[rn]:[A-Za-z0-9_-]{22}$/.test(b.callback_data)));
+  calls.length = 0; await agent.sendInsightApprovals(); assert.equal(sent().length, 0);
+});
+
+test('[등록] adds an enabled topic that the automatic run can pick; pressing again does nothing', async () => {
+  const row = await offered();
+  assert.equal(await agent.update(secret, press(10, `ins:r:${row.id}`)), true);
+  const topic = store.listTopics().find(t => t.name === row.name);
+  assert.ok(topic && topic.enabled && topic.direction === row.direction);
+  assert.equal(store.listSuggestions()[0].status, 'registered');
+  assert.ok(calls.some(c => c.method === 'editMessageText' && c.payload.text.startsWith('주제로 등록했어요')));
+  calls.length = 0; await agent.update(secret, press(10, `ins:r:${row.id}`)); await agent.update(secret, press(11, `ins:r:${row.id}`));
+  assert.equal(store.listTopics().length, 1); assert.ok(!calls.some(c => c.method === 'editMessageText'));
+});
+
+test('[넘기기] closes it and the same name is never offered again', async () => {
+  const row = await offered();
+  await agent.update(secret, press(10, `ins:n:${row.id}`));
+  assert.equal(store.listSuggestions()[0].status, 'dismissed'); assert.equal(store.listTopics().length, 0);
+  assert.ok(similar(row.name, store.recentSuggestionNames()[0]));
+});
+
+test('buttons from anyone else, other chats, bots, old updates or wrong messages are ignored without a trace', async () => {
+  const row = await offered(), data = `ins:r:${row.id}`;
+  for (const [id, extra] of [[10, { user: 7 }], [11, { chat: 7 }], [12, { type: 'group' }], [13, { bot: true }], [14, { messageId: 999 }]]) assert.equal(await agent.update(secret, press(id, data, extra)), true);
+  assert.equal(await agent.update(secret, press(0, data)), true);   // not above pairedAfter
+  await agent.update(secret, press(15, 'ins:r:short')); await agent.update(secret, press(16, `ins:x:${row.id}`));
+  assert.equal(store.listSuggestions()[0].status, 'sent'); assert.equal(store.listTopics().length, 0);
+  assert.ok(!calls.some(c => c.method === 'answerCallbackQuery'));
+});
+
+test('an expired suggestion cannot be registered; a name that already exists closes it as dismissed', async () => {
+  const row = await offered(); now += 8 * 86400000;
+  await agent.update(secret, press(10, `ins:r:${row.id}`));
+  assert.equal(store.listTopics().length, 0); assert.equal(store.listSuggestions()[0].status, 'expired');
+  const second = await offered('이미 있는 주제', '방향이에요'); store.addTopic({ name: '이미 있는 주제' });
+  await agent.update(secret, press(11, `ins:r:${second.id}`, { messageId: 101 }));
+  assert.equal(store.listTopics().length, 1); assert.equal(store.listSuggestions().find(s => s.id === second.id).status, 'dismissed');
+});
+
+test('a suggestion that stays unanswered loses its buttons when it expires', async () => {
+  await offered(); now += 8 * 86400000; calls.length = 0;
+  await agent.sendInsightApprovals();
+  assert.ok(calls.some(c => c.method === 'editMessageText' && c.payload.message_id === 100 && c.payload.reply_markup.inline_keyboard.length === 0));
+});
+
+test('the owner screen can register or dismiss a waiting suggestion, once', async () => {
+  const [a, b] = [store.addSuggestion({ name: '화면에서 등록', direction: '방향' }), store.addSuggestion({ name: '화면에서 넘김', direction: '방향' })];
+  const routes = createInsightRoutes({ store, submitter: {}, runner: { status: () => ({}), kick() {} }, leakGuard, blocklistFile: null, syncWebhook: async () => ({}), origin: ORIGIN, clock });
+  const call = async (method, path, user = 'owner') => { const out = {}; try { await routes({ req: { user: { id: user }, url: path, headers: {} }, res: out, path, method, body: async () => ({}), json: (res, status, data) => { res.status = status; res.data = data; } }); } catch (error) { out.status = error.status; out.error = error.message; } return out; };
+  assert.equal((await call('GET', '/api/chat/insights/suggestions', 'guest')).status, 403);
+  assert.equal((await call('GET', '/api/chat/insights/suggestions')).data.suggestions.length, 2);
+  const done = await call('POST', `/api/chat/insights/suggestions/${a.id}/register`);
+  assert.equal(done.status, 200); assert.equal(done.data.outcome, 'registered'); assert.ok(store.listTopics().some(t => t.name === '화면에서 등록' && t.enabled));
+  assert.equal((await call('POST', `/api/chat/insights/suggestions/${a.id}/register`)).status, 409);
+  assert.equal((await call('POST', `/api/chat/insights/suggestions/${b.id}/dismiss`)).data.outcome, 'dismissed');
+  assert.equal((await call('POST', '/api/chat/insights/suggestions/AAAAAAAAAAAAAAAAAAAAAA/register')).status, 404);
+  assert.equal(store.listTopics().length, 1);
+});
+
+// ---- the runner offers a suggestion only after a review copy exists
+
+let lock, runners, notices;
+const hosts = ['alpha', 'beta', 'gamma', 'delta'];
+const results = hosts.map((h, i) => ({ title: `자료 ${i + 1}`, url: `https://${h}.example.org/post/${i + 1}`, snippet: SOURCE_TEXTS[i] }));
+const fetchSource = async url => { if (url.includes('delta')) throw new Error('blocked'); const i = hosts.findIndex(h => url.includes(h)); return { title: `자료 ${i + 1}`, url, publisher: hosts[i], publishedAt: '2026-11-03', text: SOURCE_TEXTS[i] }; };
+let tagSeq = 0;
+const runnerFor = (upstream, { busy = () => false, limits = LIMITS } = {}) => {
+  lock ??= createBackgroundLock(); runners ??= []; notices = [];
+  const tag = `t${tagSeq++}`;   // fresh hosts per run, so the duplicate check never sees an earlier post's sources
+  const search = async () => results.map(r => ({ ...r, url: r.url.replace('.example.org', `${tag}.example.org`) })), fetchTagged = async url => ({ ...await fetchSource(url.replace(`${tag}.example.org`, '.example.org')), url });
+  const runner = createResearchRunner({ upstream, search, fetchSource: fetchTagged, store, clock, isBusy: busy, lock, notify: async e => { notices.push(e); } }, { leakGuard, auto: false, busyPollMs: 5, limits });
+  runners.push(runner); return runner;
+};
+const queue = (text = '로컬 언어 모델') => { now += 60000; return store.createJob({ topicText: text, trigger: 'web', requestKey: 'web:' + Math.random().toString(36).slice(2, 10) }).job; };
+afterEach(() => { for (const r of runners || []) r.close(); runners = []; lock = null; });
+
+test('after a review copy the model is asked once with fenced sources and a valid answer becomes a pending suggestion', async () => {
+  store.addTopic({ name: '기존 주제', direction: '' });
+  const upstream = fakeUpstream({ script: { suggest: () => JSON.stringify({ name: '작은 모델 묶어 쓰기', direction: '작은 모델 여러 개를 함께 쓰는 방식이 왜 늘어나는지 살펴봐요' }) } }), job = queue();
+  await runnerFor(upstream).tick();
+  assert.equal(store.getJob(job.id).state, 'stored');
+  const asks = upstream.calls.filter(c => c.messages[0].content.includes('새 주제 후보'));
+  assert.equal(asks.length, 1); assert.equal(asks[0].model, 'qwen3.8:27b'); assert.equal(asks[0].options.options.num_predict, LIMITS.suggest.numPredict);
+  assert.ok(asks[0].messages[1].content.includes('<<<SOURCE 1 |') && asks[0].messages[1].content.includes('기존 주제'));
+  assert.ok(!asks[0].messages[0].content.includes('모래게임즈') && !asks[0].messages[0].content.includes('어드민'));
+  const [row] = store.listSuggestions(); assert.equal(row.name, '작은 모델 묶어 쓰기'); assert.equal(row.status, 'pending');
+});
+
+test('no suggestion when the model says none, answers badly, repeats a known topic, or the job did not reach a review copy', async () => {
+  store.addTopic({ name: '로컬 언어 모델 보안', direction: '' });
+  for (const answer of [() => JSON.stringify({ name: null }), () => '모르겠어요', () => JSON.stringify({ name: '로컬 언어 모델 보안 정리', direction: '비슷한 주제예요' }), () => JSON.stringify({ name: '링크 주제', direction: 'https://x.example.org' }), () => JSON.stringify({ name: '모래게임즈 이야기', direction: '금지어예요' })]) {
+    now += 24 * 3600000; const job = queue('로컬 언어 모델 동향 ' + Math.random());
+    await runnerFor(fakeUpstream({ script: { suggest: answer } })).tick();
+    assert.equal(store.getJob(job.id).state, 'stored', store.getJob(job.id).failure);
+  }
+  assert.equal(store.listSuggestions().length, 0);
+  for (const j of store.listJobs()) store.withdraw(j.id);
+  now += 24 * 3600000; const held = queue('보류될 주제'); const asked = [];
+  const bad = fakeUpstream({ draft: draftText({ head: goodDraft().head, body: '짧아요 [1].' }), script: { suggest: () => { asked.push(1); return JSON.stringify({ name: '새 주제', direction: '방향이에요' }); } } });
+  await runnerFor(bad).tick();
+  assert.equal(store.getJob(held.id).state, 'held'); assert.equal(asked.length, 0); assert.equal(store.listSuggestions().length, 0);
+});
+
+test('a failing or busy suggestion call never changes the finished job', async () => {
+  const job = queue();
+  await runnerFor(fakeUpstream({ script: { suggest: () => { throw new Error('boom'); } } })).tick();
+  assert.equal(store.getJob(job.id).state, 'stored'); assert.equal(store.listSuggestions().length, 0); assert.deepEqual(notices, []);
+  let calls = 0, asked = 0; now += 24 * 3600000; const second = queue('다른 주제 둘');
+  await runnerFor(fakeUpstream({ script: { suggest: () => { asked++; return JSON.stringify({ name: null }); } } }), { busy: () => calls++ > 25 }).tick();
+  assert.ok(['stored', 'queued'].includes(store.getJob(second.id).state));
+});
+
+// ---- limits that make eight sources fit
+
+test('eight long pages all keep their share of the pack', () => {
+  const pages = Array.from({ length: LIMITS.sources }, (_, i) => ({ title: `자료 ${i + 1}`, url: `https://s${i}.example.org/a`, publisher: 'p', method: 'original', text: '가'.repeat(LIMITS.pageChars) }));
+  const pack = buildPack(pages);
+  assert.equal(LIMITS.sources, 8); assert.equal(pack.length, 8);
+  assert.ok(pack.every(s => s.text.length === LIMITS.pageChars), pack.map(s => s.text.length).join(','));
+  assert.ok(LIMITS.sources * LIMITS.pageChars <= LIMITS.packChars);
+});
+
+// ---- warnings: soft problems never hold a job, and Nijika shows them
+
+const warned = () => ({ head: goodDraft().head, body: goodDraft().body + '\n\n멋져요 🎉 [1].' });
+const fixCalls = upstream => upstream.calls.filter(c => c.messages[0].content.includes('아래 지적'));
+
+test('a draft with only warnings gets one fix attempt; a clean result replaces it and the job is stored', async () => {
+  let drafts = 0;
+  const upstream = fakeUpstream({ script: { draft: () => draftText(drafts++ === 0 ? warned() : goodDraft()) } }), job = queue();
+  await runnerFor(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored'); assert.equal(drafts, 2); assert.equal(done.autoFixUsed, 0); assert.deepEqual(done.checks.warnings, []); assert.equal(done.checks.softTried, true);
+  assert.equal(fixCalls(upstream).length, 1); assert.ok(fixCalls(upstream)[0].messages[1].content.includes('style:'));
+});
+
+test('a fix that does not help (still warns, or blocks, or the model breaks) is dropped and the job still goes to review with its warnings', async () => {
+  for (const second of [() => draftText(warned()), () => draftText({ head: goodDraft().head, body: '짧아요 [1].' }), () => { throw new Error('boom'); }]) {
+    let drafts = 0; now += 24 * 3600000;
+    for (const j of store.listJobs()) if (j.state === 'stored') store.withdraw(j.id);
+    const upstream = fakeUpstream({ script: { draft: () => (drafts++ === 0 ? draftText(warned()) : second()) } }), job = queue('경고 주제 ' + drafts);
+    await runnerFor(upstream).tick();
+    const done = store.getJob(job.id);
+    assert.equal(done.state, 'stored', done.failure); assert.equal(done.autoFixUsed, 0); assert.equal(done.checks.ok, true); assert.ok(done.checks.warnings.some(w => w.startsWith('style')));
+    assert.ok(JSON.parse(done.draft).body.includes('🎉'));
+    const post = store.getPost(store.listPosts().find(p => p.jobId === job.id).id); assert.equal(post.status, 'review'); assert.ok(post.job.checks.warnings.length);
+  }
+});
+
+test('without time for a fix the warnings go straight to review, with no extra model call', async () => {
+  const upstream = fakeUpstream({ draft: draftText(warned()) }), job = queue();
+  await runnerFor(upstream, { limits: { ...LIMITS, jobMs: 30 * 60000 } }).tick();
+  assert.equal(store.getJob(job.id).state, 'stored'); assert.equal(fixCalls(upstream).length, 0); assert.ok(store.getJob(job.id).checks.warnings.length);
+});
+
+test('a blocking failure still gets the ordinary automatic fix and then holds; warnings ride along in its instructions', async () => {
+  const blocked = { head: goodDraft().head, body: goodDraft().body.replace('38퍼센트', '57퍼센트') + '\n\n멋져요 🎉 [1].' };
+  const upstream = fakeUpstream({ draft: draftText(blocked) }), job = queue();
+  await runnerFor(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'held'); assert.equal(done.failure, 'check_failed'); assert.equal(done.autoFixUsed, 1); assert.equal(fixCalls(upstream).length, 1);
+  assert.ok(fixCalls(upstream)[0].messages[1].content.includes('facts:') && fixCalls(upstream)[0].messages[1].content.includes('style:'));
+  assert.equal(store.listPosts().length, 0);
+});
+
+test('the approval request lists the warnings: codes and short wording, five lines at most, draft quotes emptied', async () => {
+  now += 60000; seq++;
+  const job = store.createJob({ topicText: '경고 글', trigger: 'web', requestKey: 'web:warn-1-abc' }).job;
+  store.updateJob(job.id, { checks: { ok: true, results: [], reasons: [], warnings: ['length: 본문이 2,100자예요(목표 2,500~3,500자)', 'style: 해요체 문장이 80%예요(85% 이상)', 'citations: 각주 없는 문단이 2개예요: «비밀 문장의 앞부분입니다…»', 'repetition: 같은 문장이 반복돼요: «또 다른 비밀…»', 'format: 큰 제목', 'style: 여섯째 줄'] } });
+  store.saveReview(job.id, { title: '제목이에요', summary: '비밀 요약이에요', body: '비밀 본문이에요 [1].', tags: [], sources: source });
+  await agent.sendInsightApprovals();
+  const [m] = sent(), text = m.payload.text;
+  assert.ok(text.includes('\n주의 사항:\n- length: 본문이 2,100자예요'));
+  const lines = text.split('\n- '); assert.equal(lines.length - 1, 5);
+  assert.ok(!text.includes('비밀') && text.includes('«…»'));
+  assert.ok(!text.includes('여섯째'));
+  // a post with no warnings keeps the old message exactly
+  store.db.prepare("UPDATE insight_approvals SET status='superseded'").run(); calls.length = 0;
+  now += 60000; seq++;
+  const clean = store.createJob({ topicText: '깨끗한 글', trigger: 'web', requestKey: 'web:warn-2-abc' }).job;
+  store.updateJob(clean.id, { checks: { ok: true, results: [], reasons: [], warnings: [] } });
+  store.saveReview(clean.id, { title: '다른 제목이에요', summary: '요약이에요', body: '본문이에요 [1].', tags: [], sources: source });
+  await agent.sendInsightApprovals();
+  assert.ok(!sent()[0].payload.text.includes('주의 사항'));
+});

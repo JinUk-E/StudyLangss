@@ -40,7 +40,7 @@ test('a job runs through every stage, saves each result and ends as a review cop
   assert.equal(full.status, 'review'); assert.equal(full.author, 'stella'); assert.equal(full.approval.status, 'pending'); assert.equal(full.sources.length, 4);
   const models = upstream.calls.map(c => c.model); assert.deepEqual([...new Set(models)], ['qwen3.8:27b', 'gemma4:12b']);
   assert.ok(upstream.calls.every(c => !c.options.tools));
-  assert.ok(upstream.calls.filter(c => c.model === 'qwen3.8:27b' && c.messages[0].content.includes('개요')).every(c => c.options.options.num_ctx === 32768 && c.options.options.num_predict === 4096));
+  assert.ok(upstream.calls.filter(c => c.model === 'qwen3.8:27b' && c.messages[0].content.includes('개요')).every(c => c.options.options.num_ctx === 40960 && c.options.options.num_predict === 8192));
   assert.deepEqual(notices, []); assert.equal(lock.held(), null);
 });
 
@@ -134,8 +134,8 @@ test('conversation comes first: no start while busy, a running model call is cut
   assert.equal(lock.held(), null);
 });
 
-test('the whole job has forty minutes, waiting included; one stage cannot run past its own limit', async () => {
-  const job = queue(); now += 41 * 60000;
+test('the whole job has ninety minutes, waiting included; one stage cannot run past its own limit', async () => {
+  const job = queue(); now += 91 * 60000;
   await make(fakeUpstream()).tick();
   assert.equal(store.getJob(job.id).state, 'failed'); assert.equal(store.getJob(job.id).failure, 'timeout');
   now += 24 * 3600000;
@@ -183,7 +183,7 @@ test('a draft with a big heading, a code fence and a dash is corrected mechanica
 
 test('a draft that is only too short gets one expand rewrite without using the owner redraft count', async () => {
   const short = goodDraft(); short.body = short.body.split('\n\n').filter(p => !p.startsWith('#')).slice(0, 5).join('\n\n');
-  assert.ok(short.body.length < 1500);
+  assert.ok(short.body.length < 1200);
   let drafts = 0;
   const upstream = fakeUpstream({ script: { draft: () => (drafts++ === 0 ? draftText(short) : draftText(goodDraft())) } }), job = queue();
   await make(upstream).tick();

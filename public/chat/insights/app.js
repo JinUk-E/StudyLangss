@@ -65,9 +65,28 @@ function scheduleCard(schedule) {
     el('p', schedule.enabled ? `다음 실행: ${slotText(schedule.next)}${schedule.nextTopic ? ` · 주제 «${schedule.nextTopic}»` : ' · 켜진 주제가 없어요'}` : '꺼져 있어요. 켜기 전에는 아무것도 돌지 않아요.', 'muted'), el('p', `마지막: ${lastText(schedule)}`, 'muted'));
   return card;
 }
+const SUGGESTION = { pending: '대기', sending: '대기', sent: '대기', send_failed: '대기', registered: '등록함', dismissed: '넘김', expired: '만료' };
+function suggestionRows(suggestions) {
+  const card = el('div', undefined, 'ins-card');
+  card.append(el('h3', '제안된 주제'));
+  if (!suggestions.length) card.append(el('p', '아직 제안이 없어요. 글이 검토본까지 가면 스텔라가 새 주제를 하나 제안할 수 있어요.', 'muted'));
+  for (const s of suggestions) {
+    const open = SUGGESTION[s.status] === '대기', row = el('div', undefined, 'ins-item'), info = el('div');
+    info.append(el('h3', s.name), el('p', s.direction, 'muted'), pill(SUGGESTION[s.status] || s.status, open ? 'warn' : s.status === 'registered' ? 'ok' : ''), el('span', open ? `${time(s.expiresAt)}까지` : time(s.decidedAt), 'muted'));
+    row.append(info);
+    if (open) {
+      const actions = el('div', undefined, 'ins-row'), register = el('button', '등록'), dismiss = el('button', '넘기기');
+      register.onclick = () => guarded(register, async () => { await post(`/suggestions/${s.id}/register`); await show(); });
+      dismiss.onclick = () => guarded(dismiss, async () => { await post(`/suggestions/${s.id}/dismiss`); await show(); });
+      actions.append(register, dismiss); row.append(actions);
+    }
+    card.append(row);
+  }
+  return card;
+}
 async function renderTopics(panel) {
-  const [{ topics }, { schedule }] = await Promise.all([api('/topics'), api('/schedule')]);
-  panel.append(scheduleCard(schedule), el('h3', '주제 (다음 차례 순)'));
+  const [{ topics }, { schedule }, { suggestions }] = await Promise.all([api('/topics'), api('/schedule'), api('/suggestions')]);
+  panel.append(scheduleCard(schedule), suggestionRows(suggestions), el('h3', '주제 (다음 차례 순)'));
   const form = el('form', undefined, 'ins-card');
   form.append(el('label', '주제 추가'), Object.assign(el('input'), { id: 'topic-name', placeholder: '이름 (40자 이내)', maxLength: 40, required: true }), el('label', '방향 (선택)'), Object.assign(el('input'), { id: 'topic-direction', placeholder: '어떤 관점으로 쓸지', maxLength: 300 }), el('label', '제외어 (쉼표로 구분, 선택)'), Object.assign(el('input'), { id: 'topic-exclude' }));
   const add = el('button', '주제 추가', 'primary'); add.type = 'submit'; form.append(el('p'), add);
@@ -106,6 +125,8 @@ async function detail(id) {
   const back = el('a', '← 목록'); back.href = '/chat/insights/';
   const head = el('div', undefined, 'ins-card'); head.append(el('h2', p.title), el('p', p.summary, 'muted'), pill(p.status, p.status === 'published' ? 'ok' : 'warn'), pill(`r${p.revision}`), p.approval ? pill('승인 요청 ' + p.approval.status) : el('span'));
   const article = el('article', undefined, 'insight-article ins-card'); article.append(renderBlocks(p.blocks), el('h3', '출처'), renderSources(p.sources));
+  const warnings = p.job?.checks?.warnings || [], caution = el('div', undefined, 'ins-card');
+  if (warnings.length) { caution.append(el('h3', '주의 사항'), el('p', '막을 만한 문제는 아니라서 검토본으로 올렸어요. 승인 전에 확인해 주세요.', 'muted')); for (const w of warnings) caution.append(el('p', w)); }
   const checks = el('div', undefined, 'ins-card'); checks.append(el('h3', '검사·검수'));
   const list = el('div', undefined, 'ins-checks');
   for (const r of p.job?.checks?.results || []) list.append(el('span', `${r.level === 'pass' ? '통과' : r.level === 'warn' ? '경고' : '실패'} · ${r.code}${r.detail ? ' — ' + r.detail : ''}`));
@@ -124,7 +145,7 @@ async function detail(id) {
   edit.append(el('h3', '고치기'), el('label', '제목'), title, el('label', '요약'), summary, el('label', '본문'), body, el('label', '태그 (쉼표)'), tags, el('label', '공개 범위'), vis, el('p', p.status === 'review' ? '고치면 열려 있던 승인 요청은 무효가 되고 새 요청이 나가요.' : '공개 중인 글은 먼저 내린 뒤 고칠 수 있어요. 고친 뒤에는 새 승인이 있어야 다시 공개돼요.', 'muted'), save);
   if (p.status === 'published') for (const n of edit.querySelectorAll('input,textarea,select,button')) n.disabled = true;
   edit.onsubmit = e => { e.preventDefault(); guarded(save, async () => { await api('/posts/' + id, { method: 'PUT', body: JSON.stringify({ expectedRevision: p.revision, title: title.value, summary: summary.value, body: body.value, tags: tags.value.split(',').map(s => s.trim()).filter(Boolean), visibility: vis.value }) }); await detail(id); }); };
-  view.append(back, head, actions, article, checks, edit);
+  view.append(back, head, ...(warnings.length ? [caution] : []), actions, article, checks, edit);
 }
 
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => { tab = b.dataset.tab; show(); };
