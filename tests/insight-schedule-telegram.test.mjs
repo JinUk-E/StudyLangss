@@ -1,0 +1,83 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTelegramAgent } from '../lib/telegram-agent.mjs';
+import { createInsightsStore } from '../lib/insights-store.mjs';
+import { createInsightSubmitter } from '../lib/insight/trigger.mjs';
+import { createLeakGuard } from '../lib/stella-research/leak-guard.mjs';
+
+const ORIGIN = 'https://starlightforge.duckdns.org';
+let dir, store, agent, calls, secret, now, seq;
+const sent = () => calls.filter(c => c.method === 'sendMessage');
+const msg = (id, user, text) => ({ update_id: id, message: { from: { id: user }, chat: { id: user, type: 'private' }, text } });
+const source = [{ n: 1, title: '자료', url: 'https://alpha.example.org/a', method: 'original' }];
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'ins-sched-tg-')); now = Date.parse('2026-12-09T03:00:00Z'); seq = 0; calls = [];
+  store = createInsightsStore({ file: join(dir, 'i.sqlite'), clock: () => new Date(now) });
+  const api = async (_t, method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'getMe') return { is_bot: true, username: 'Bochi_j_bot' };
+    if (method === 'setWebhook') { secret = payload.secret_token; return true; }
+    if (method === 'getWebhookInfo') return { url: ORIGIN + '/api/chat/telegram/webhook', allowed_updates: ['message'] };
+    return method === 'sendMessage' && payload.reply_markup ? { message_id: 100 + seq++ } : {};
+  };
+  agent = createTelegramAgent({ directory: dir, keychain: { read: async () => 'token' }, upstream: {}, planner: {}, insights: { store, submitter: createInsightSubmitter({ store, leakGuard: createLeakGuard() }), origin: ORIGIN }, api });
+  const pair = await agent.connect(ORIGIN);
+  await agent.update(secret, msg(1, 42, `/start ${pair.code}`));
+  calls.length = 0;
+});
+afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+
+const job = (trigger, topicText = '유니티 빌드') => { now += 60000; seq++; return store.createJob({ topicText, trigger, requestKey: `${trigger}:key-${seq}-abc` }).job; };
+const review = j => store.saveReview(j.id, { title: '제목이에요', summary: '비밀 요약이에요', body: '비밀 본문이에요 [1].', tags: [], sources: source });
+
+test('an approval request from an automatic run is silent and says so; a handwritten one is unchanged', async () => {
+  const auto = job('schedule'); review(auto); await agent.sendInsightApprovals();
+  const [first] = sent();
+  assert.equal(first.payload.disable_notification, true); assert.ok(first.payload.text.startsWith('자동 인사이트 승인 요청\n제목이에요\n미리보기: '));
+  assert.ok(!first.payload.text.includes('비밀'));
+  store.setState(auto.id, 'withdrawn'); store.db.prepare("UPDATE insight_posts SET status='withdrawn'").run(); store.db.prepare("UPDATE insight_approvals SET status='superseded'").run();
+  calls.length = 0; const manual = job('web'); review(manual); await agent.sendInsightApprovals();
+  const [second] = sent();
+  assert.ok(!('disable_notification' in second.payload)); assert.ok(second.payload.text.startsWith('인사이트 승인 요청\n'));
+});
+
+test('a stopped automatic job is reported silently with «자동» in the first line; a handwritten one is not', async () => {
+  const auto = job('schedule'); const stopped = store.setState(auto.id, 'held', { failure: 'check_failed', checks: { ok: false, results: [], reasons: ['length: 모자라요'] } });
+  await agent.notifyInsight({ kind: 'held', job: stopped });
+  let [report] = sent(); assert.equal(report.payload.disable_notification, true); assert.ok(report.payload.text.startsWith(`자동 인사이트 #${stopped.code}를 멈췄어요.`));
+  store.setState(auto.id, 'withdrawn'); calls.length = 0;
+  const manual = job('web'); const failed = store.setState(manual.id, 'failed', { failure: 'timeout' });
+  await agent.notifyInsight({ kind: 'failed', job: failed });
+  [report] = sent(); assert.ok(!('disable_notification' in report.payload)); assert.ok(report.payload.text.startsWith(`인사이트 #${failed.code}를`));
+});
+
+test('no_news is one silent line with the topic and the next run; no reasons, no link, no text of any post', async () => {
+  store.setSchedule({ enabled: true, days: [1, 4], time: '03:30' });
+  const auto = job('schedule', '로컬 모델'); const failed = store.setState(auto.id, 'failed', { failure: 'no_news' });
+  await agent.notifyInsight({ kind: 'failed', job: failed });
+  const [line] = sent();
+  assert.equal(line.payload.disable_notification, true);
+  assert.match(line.payload.text, /^이번 회차는 «로컬 모델»에 새 소식이 적어 건너뛰었어요\. 다음 자동 실행: \d+\/\d+\([일월화수목금토]\) 03:30$/);
+  assert.equal(line.payload.text.split('\n').length, 1);
+});
+
+test('skipped runs: one silent line each, with the reason and the next time; a banned topic is named by number only', async () => {
+  await agent.notifyInsightSchedule({ kind: 'skipped_limit', topicId: 3, reason: '오늘 인사이트는 2편까지예요.', next: '2026-12-13T18:30:00.000Z' });
+  await agent.notifyInsightSchedule({ kind: 'skipped_reviews', topicId: 3, reason: '검토 대기 글이 5편이에요. 먼저 승인하거나 거두어 주세요.', next: '2026-12-13T18:30:00.000Z' });
+  await agent.notifyInsightSchedule({ kind: 'skipped_leak', topicId: 7, reason: '모래게임즈 단어가 들어 있어요', next: null });
+  const texts = sent().map(c => c.payload.text);
+  assert.equal(texts[0], '자동 인사이트를 이번엔 쉬었어요: 오늘 인사이트는 2편까지예요. 다음: 12/14(월) 03:30');
+  assert.equal(texts[1], '자동 인사이트를 이번엔 쉬었어요: 검토 대기 글이 5편이에요. 먼저 승인하거나 거두어 주세요. 다음: 12/14(월) 03:30');
+  assert.equal(texts[2], '자동 인사이트 주제 #7에 공개 글에 쓸 수 없는 단어가 있어요. 관리 화면에서 고쳐 주세요.');
+  assert.ok(sent().every(c => c.payload.disable_notification === true && c.payload.chat_id === '42'));
+  assert.ok(!texts.join('').includes('모래게임즈'));
+});
+
+test('without a paired chat the skip notice is dropped quietly', async () => {
+  const lone = createTelegramAgent({ directory: mkdtempSync(join(tmpdir(), 'ins-sched-lone-')), keychain: { read: async () => 'token' }, upstream: {}, planner: {}, insights: { store, submitter: {}, origin: ORIGIN }, api: async (_t, m, p) => { calls.push({ method: m, payload: p }); return {}; } });
+  await lone.notifyInsightSchedule({ kind: 'skipped_limit', topicId: 1, reason: '이유', next: null }); assert.equal(sent().length, 0);
+});

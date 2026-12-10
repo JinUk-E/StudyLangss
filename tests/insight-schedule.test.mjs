@@ -1,0 +1,253 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInsightsStore } from '../lib/insights-store.mjs';
+import { createInsightSubmitter } from '../lib/insight/trigger.mjs';
+import { createInsightRoutes } from '../lib/insight-routes.mjs';
+import { createInsightScheduler, SCHEDULER_DEPENDENCIES } from '../lib/insight/scheduler.mjs';
+import { latestSlot, nextSlot, dueSlot, orderTopics, pickTopic, slotLabel } from '../lib/insight/schedule.mjs';
+import { judgeFreshness, normalizeUrl } from '../lib/insight/freshness.mjs';
+import { createResearchRunner } from '../lib/stella-research/runner.mjs';
+import { createBackgroundLock } from '../lib/stella-research/background-lock.mjs';
+import { createLeakGuard } from '../lib/stella-research/leak-guard.mjs';
+import { LIMITS } from '../lib/stella-research/limits.mjs';
+import { SOURCE_TEXTS, fakeUpstream } from './fixtures/insight-fixture.mjs';
+
+const GRACE = LIMITS.schedule.graceMs;
+const MON = '2026-12-13T18:30:00.000Z';   // Monday 12/14 03:30 KST
+const THU = '2026-12-09T18:30:00.000Z';   // Thursday 12/10 03:30 KST
+const at = (iso, plusMs = 0) => new Date(Date.parse(iso) + plusMs);
+const base = { days: [1, 4], time: '03:30' };
+
+test('slots are computed in fixed Korea time whatever the server TZ is', () => {
+  const original = process.env.TZ;
+  try {
+    for (const tz of ['UTC', 'America/New_York', 'Pacific/Auckland', 'Asia/Seoul']) {
+      process.env.TZ = tz;
+      assert.equal(latestSlot({ now: at(THU), ...base }), THU, tz);
+      assert.equal(latestSlot({ now: at(THU, -60000), ...base }), '2026-12-06T18:30:00.000Z', tz);   // Monday 12/07 03:30 KST
+      assert.equal(nextSlot({ now: at(THU), ...base }), MON, tz);
+      assert.equal(latestSlot({ now: at('2026-12-12T15:10:00.000Z'), days: [0], time: '00:10' }), '2026-12-12T15:10:00.000Z', tz);   // Sunday 00:10 KST crosses the UTC date
+      assert.equal(slotLabel(MON), '12/14(월) 03:30', tz);
+    }
+  } finally { if (original === undefined) delete process.env.TZ; else process.env.TZ = original; }
+});
+
+test('dueSlot: due at the slot and for six hours, then missed; handled slots are idle', () => {
+  assert.deepEqual(dueSlot({ now: at(THU), ...base, lastSlot: null, graceMs: GRACE }), { slot: THU, state: 'due' });
+  assert.equal(dueSlot({ now: at(THU, 60000), ...base, lastSlot: null, graceMs: GRACE }).state, 'due');
+  assert.equal(dueSlot({ now: at(THU, GRACE), ...base, lastSlot: null, graceMs: GRACE }).state, 'due');
+  assert.equal(dueSlot({ now: at(THU, GRACE + 1), ...base, lastSlot: null, graceMs: GRACE }).state, 'missed');
+  assert.equal(dueSlot({ now: at(THU, 60000), ...base, lastSlot: THU, graceMs: GRACE }).state, 'idle');
+  assert.equal(dueSlot({ now: at(THU, GRACE * 10), ...base, lastSlot: THU, graceMs: GRACE }).state, 'idle');
+  // after days asleep only the latest slot counts, never the older ones
+  assert.deepEqual(dueSlot({ now: at(MON, 60000), ...base, lastSlot: '2026-12-02T18:30:00.000Z', graceMs: GRACE }), { slot: MON, state: 'due' });
+  assert.equal(dueSlot({ now: at(MON), days: [], time: '03:30', lastSlot: null, graceMs: GRACE }).state, 'idle');
+});
+
+test('topics are ordered by the longest unused first; never used first, ties by id, disabled last', () => {
+  const t = (id, lastUsedAt, enabled = true) => ({ id, lastUsedAt, enabled });
+  const topics = [t(1, '2026-12-05T00:00:00Z'), t(2, null), t(3, '2026-12-01T00:00:00Z'), t(4, null, false), t(5, null)];
+  assert.deepEqual(orderTopics(topics).map(x => x.id), [2, 5, 3, 1, 4]);
+  assert.equal(pickTopic(topics).id, 2);
+  assert.equal(pickTopic([t(1, null, false)]), null);
+});
+
+test('freshness: needs three new originals, one of them dated; same article at another address is not new', () => {
+  const s = (n, url, publishedAt = null, method = 'original') => ({ n, url, publishedAt, method });
+  const history = { latestAt: '2026-12-03T05:00:00.000Z', urls: ['https://old.example.org/a/?utm=1#x'] };
+  const check = pack => judgeFreshness({ pack, history, recent: [{ id: 'p', urls: ['https://seen.example.org/b'] }] });
+  const three = [s(1, 'https://n1.example.org/x', '2026-12-08'), s(2, 'https://n2.example.org/x'), s(3, 'https://n3.example.org/x')];
+  assert.deepEqual(check(three), { ok: true, fresh: 3, dated: 1, since: '2026-12-03' });
+  assert.equal(check(three.slice(0, 2)).ok, false);
+  assert.equal(check(three.map(x => ({ ...x, publishedAt: null }))).ok, false);                       // nothing dated
+  assert.equal(check([...three.slice(0, 2), s(3, 'https://OLD.example.org/a', '2026-12-08')]).ok, false);   // known URL: normalised host, query, hash, slash
+  assert.equal(check([...three.slice(0, 2), s(3, 'https://seen.example.org/b/', '2026-12-08')]).ok, false); // seen in the last 90 days
+  assert.equal(check([...three.slice(0, 2), s(3, 'https://n3.example.org/x', '2026-12-03')]).ok, false);   // published on or before the last post
+  assert.equal(check([...three.slice(0, 2), s(3, 'https://n3.example.org/x', '2026-12-08', 'snippet')]).ok, false);
+  assert.equal(normalizeUrl('https://Example.org/A/b/?q=1#z'), normalizeUrl('https://example.org/A/b'));
+});
+
+let dir, store, now, submitter, notices, schedulers;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'sched-')); now = Date.parse('2026-12-09T03:00:00Z'); store = createInsightsStore({ file: join(dir, 'i.sqlite'), clock: () => new Date(now) }); submitter = createInsightSubmitter({ store, leakGuard: createLeakGuard() }); notices = []; schedulers = []; });
+afterEach(() => { for (const s of schedulers) s.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+const scheduler = (deps = {}) => { const s = createInsightScheduler({ store, submitter, clock: () => new Date(now), notify: async e => { notices.push(e); }, ...deps }, { auto: false }); schedulers.push(s); return s; };
+const enable = () => store.setSchedule({ enabled: true, ...base });
+const jobsOf = trigger => store.listJobs().filter(j => j.trigger === trigger);
+
+test('settings: off by default, one row, one or two weekdays, HH:MM; turning on marks the latest slot as handled', () => {
+  assert.deepEqual(store.getSchedule(), { enabled: false, days: [1, 4], time: '03:30', lastSlot: null, lastOutcome: null, lastAt: null });
+  for (const bad of [{ days: [] }, { days: [1, 2, 3] }, { days: [1, 1] }, { days: [7] }, { days: [1.5] }, { time: '3:30' }, { time: '24:00' }, { enabled: 'yes' }]) assert.throws(() => store.setSchedule({ enabled: true, ...base, ...bad }), e => e.status === 400, JSON.stringify(bad));
+  now = Date.parse(THU) + 60000;
+  const saved = store.setSchedule({ enabled: true, days: [4, 1], time: '03:30' });
+  assert.deepEqual([saved.enabled, saved.days, saved.lastSlot], [true, [1, 4], THU]);
+  now += 3600000; assert.equal(store.setSchedule({ enabled: true, days: [1, 4], time: '03:30' }).lastSlot, THU);
+  assert.equal(store.setSchedule({ enabled: true, days: [1, 4], time: '04:30' }).lastSlot, '2026-12-09T19:30:00.000Z');   // a new time never runs the moment it is saved
+  store.recordSchedule({ outcome: 'missed' }); assert.equal(store.getSchedule().lastSlot, '2026-12-09T19:30:00.000Z');
+});
+
+test('a due slot queues one job for the longest unused enabled topic, once, even after a restart', async () => {
+  const a = store.addTopic({ name: '주제 A' }), b = store.addTopic({ name: '주제 B' }); store.addTopic({ name: '주제 C' }); store.setTopicEnabled(3, false);
+  now = Date.parse(THU) - 3600000; enable();
+  const first = scheduler();
+  assert.equal(await first.tick(), null); assert.equal(jobsOf('schedule').length, 0);
+  now = Date.parse(THU);
+  const outcome = await first.tick(), job = jobsOf('schedule')[0];
+  assert.equal(outcome, `queued:${job.code}`); assert.equal(job.topicId, a.id); assert.equal(job.state, 'queued');
+  assert.equal(store.getSchedule().lastOutcome, outcome); assert.equal(store.getSchedule().lastSlot, THU);
+  assert.equal(await first.tick(), null); assert.equal(await scheduler().tick(), null);   // same minute, and a restarted scheduler
+  assert.equal(jobsOf('schedule').length, 1);
+  store.db.prepare('UPDATE insight_schedule SET lastSlot=?').run(null);                   // a crash between submit and record: the request key still makes it one job
+  assert.equal(await scheduler().tick(), outcome); assert.equal(jobsOf('schedule').length, 1);
+  assert.equal(store.getJob(job.id).requestKey, `schedule:${THU}`);
+  assert.deepEqual(notices, []);
+  // the next slot picks the other topic: the first one was just used
+  store.setState(job.id, 'failed', { failure: 'no_news' }); now = Date.parse(MON);
+  await scheduler().tick();
+  assert.deepEqual(jobsOf('schedule').map(j => j.topicId).sort(), [a.id, b.id]);
+});
+
+test('a running job retries within the grace time; a missed slot is only recorded; off and no topics do nothing', async () => {
+  store.addTopic({ name: '주제 A' }); now = Date.parse(THU) - 3600000; enable();
+  const running = store.createJob({ topicText: '수동 작업', trigger: 'web', requestKey: 'web:manual-1' }).job;
+  now = Date.parse(THU); const s = scheduler();
+  assert.equal(await s.tick(), null); assert.notEqual(store.getSchedule().lastSlot, THU);
+  now += 3 * 3600000; store.setState(running.id, 'failed', { failure: 'timeout' });
+  assert.match(await s.tick(), /^queued:/); assert.equal(store.getSchedule().lastSlot, THU);
+  // missed: older than six hours, no job, no notice
+  store.setState(jobsOf('schedule')[0].id, 'failed', { failure: 'no_news' });
+  now = Date.parse(MON) + GRACE + 60000;
+  assert.equal(await s.tick(), 'missed'); assert.equal(store.getSchedule().lastSlot, MON); assert.equal(jobsOf('schedule').length, 1); assert.deepEqual(notices, []);
+  // off
+  store.setSchedule({ enabled: false, ...base }); now = Date.parse('2026-12-16T18:30:00Z'); assert.equal(await s.tick(), null);
+  // no enabled topic
+  store.setSchedule({ enabled: true, ...base }); store.setTopicEnabled(1, false); now = Date.parse('2026-12-20T18:30:00Z') + 0;
+  store.db.prepare('UPDATE insight_schedule SET lastSlot=?').run('2026-12-16T18:30:00.000Z');
+  assert.equal(await s.tick(), 'skipped_no_topic'); assert.deepEqual(notices, []);
+});
+
+test('day limit and a full review shelf use up the slot and tell Nijika once; a banned topic word is reported without its name', async () => {
+  store.addTopic({ name: '주제 A' }); now = Date.parse(THU) - 3600000; enable();
+  for (let i = 0; i < 2; i++) { const j = store.createJob({ topicText: '수동' + i, trigger: 'web', requestKey: 'web:full-' + i + 'xx' }).job; store.setState(j.id, 'stored'); }
+  now = Date.parse(THU); const s = scheduler();
+  assert.equal(await s.tick(), 'skipped_limit');
+  assert.equal(jobsOf('schedule').length, 0); assert.equal(store.getSchedule().lastSlot, THU); assert.equal(await s.tick(), null);
+  assert.equal(notices.length, 1); assert.equal(notices[0].kind, 'skipped_limit'); assert.equal(notices[0].next, MON); assert.match(notices[0].reason, /2편/);
+  for (const [reason, kind] of [['reviews', 'skipped_reviews'], ['leak', 'skipped_leak'], ['no_topic', 'skipped_no_topic']]) {
+    store.db.prepare('UPDATE insight_schedule SET lastSlot=?').run(null); notices.length = 0;
+    const fake = { submit: () => ({ ok: false, reason, status: 409, reply: '이유예요.' }) };
+    assert.equal(await scheduler({ submitter: fake }).tick(), kind);
+    assert.deepEqual(notices.map(n => n.kind), [kind]);
+    if (kind === 'skipped_leak') assert.deepEqual(Object.keys(notices[0]).sort(), ['kind', 'next', 'reason', 'topicId']);
+  }
+});
+
+test('the scheduler takes exactly {store, submitter, clock, notify}', () => {
+  assert.deepEqual([...SCHEDULER_DEPENDENCIES], ['store', 'submitter', 'clock', 'notify']);
+  for (const extra of ['library', 'planner', 'ideas', 'upstream', 'chatStore']) assert.throws(() => createInsightScheduler({ store, submitter, [extra]: {} }, { auto: false }), new RegExp(extra));
+});
+
+test('intake refusals carry a reason code', () => {
+  const create = n => store.createJob({ topicText: '주제' + n, trigger: 'web', requestKey: 'web:reason-' + n + 'xx' }).job;
+  const j = create(1);
+  assert.throws(() => create(2), e => e.reason === 'running' && e.status === 409);
+  store.setState(j.id, 'stored'); const j2 = create(3); store.setState(j2.id, 'stored');
+  assert.throws(() => create(4), e => e.reason === 'day' && e.status === 429);
+  assert.equal(submitter.submit({ text: '모래게임즈 일정', trigger: 'chat', requestKey: 'chat:abcd' }).reason, 'leak');
+  assert.equal(submitter.submit({ topicId: 99, trigger: 'chat', requestKey: 'chat:abce' }).reason, 'no_topic');
+});
+
+test('five open reviews refuse with the reviews reason', () => {
+  for (let i = 0; i < 5; i++) {
+    now += 86400000;
+    const j = store.createJob({ topicText: '검토' + i, trigger: 'web', requestKey: 'web:shelf-' + i + 'xx' }).job;
+    store.saveReview(j.id, { title: '제목' + i, summary: '요약', body: '본문 [1].', tags: [], sources: [{ n: 1, title: '자료', url: 'https://a.example.org/' + i, method: 'original' }] });
+  }
+  now += 86400000;
+  assert.throws(() => store.createJob({ topicText: '여섯째', trigger: 'web', requestKey: 'web:shelf-6xx' }), e => e.reason === 'reviews');
+});
+
+test('topic history, editing only direction and excluded words, and the latest job per topic', () => {
+  const topic = store.addTopic({ name: '주제 A', direction: '처음', exclude: ['가'] });
+  assert.equal(store.topicHistory(topic.id), null);
+  const job = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:h1' }).job;
+  store.saveReview(job.id, { title: '제목', summary: '요약', body: '본문 [1].', tags: [], sources: [{ n: 1, title: '자료', url: 'https://a.example.org/one', method: 'original' }] });
+  const history = store.topicHistory(topic.id);
+  assert.deepEqual(history, { latestAt: new Date(now).toISOString(), urls: ['https://a.example.org/one'] });
+  assert.equal(store.topicHistory(topic.id, job.id), null);   // the job itself does not count
+  const edited = store.updateTopic(topic.id, { direction: '바뀐 방향', exclude: ['나', '다'] });
+  assert.deepEqual([edited.name, edited.direction, edited.exclude], ['주제 A', '바뀐 방향', ['나', '다']]);
+  assert.throws(() => store.updateTopic(topic.id, { direction: 'x'.repeat(301), exclude: [] }), e => e.status === 400);
+  assert.throws(() => store.updateTopic(99, { direction: '', exclude: [] }), e => e.status === 404);
+  assert.deepEqual(store.topicLastJobs().map(j => [j.topicId, j.trigger, j.state]), [[topic.id, 'schedule', 'stored']]);
+});
+
+test('admin API: schedule read and write, topic list in next-up order, topic edit with the leak check', async () => {
+  store.addTopic({ name: '주제 A' }); store.addTopic({ name: '주제 B' }); store.setTopicEnabled(1, false);
+  now = Date.parse(THU) + 3600000;
+  const routes = createInsightRoutes({ store, submitter, runner: { status: () => ({}), kick() {} }, leakGuard: createLeakGuard(), clock: () => new Date(now) });
+  const call = async (path, method, input) => { let out; await routes({ req: { user: { id: 'owner' }, url: path, headers: {} }, res: {}, path: '/api/chat/insights' + path, method, body: async () => input, json: (_r, status, value) => { out = { status, value }; } }); return out; };
+  assert.equal((await call('/schedule', 'GET')).value.schedule.enabled, false);
+  const put = (await call('/schedule', 'PUT', { enabled: true, days: [1, 4], time: '03:30' })).value.schedule;
+  assert.deepEqual([put.enabled, put.next, put.nextTopic], [true, MON, '주제 B']);
+  await assert.rejects(call('/schedule', 'PUT', { enabled: true, days: [1, 2, 3], time: '03:30' }), e => e.status === 400);
+  const list = (await call('/topics', 'GET')).value.topics;
+  assert.deepEqual(list.map(t => [t.id, t.nextUp]), [[2, 1], [1, null]]);
+  assert.equal((await call('/topics/2', 'PATCH', { direction: '새 방향', exclude: ['제외'] })).value.topic.direction, '새 방향');
+  await assert.rejects(call('/topics/2', 'PATCH', { direction: '모래게임즈 얘기', exclude: [] }), e => e.status === 400);
+  assert.equal((await call('/topics/2', 'PATCH', { enabled: false })).value.topic.enabled, false);
+});
+
+// ---- the news check inside the runner (fake model, fake search, fake clock)
+const hosts = ['alpha', 'beta', 'gamma', 'delta'];
+const found = hosts.map((h, i) => ({ title: `자료 ${i + 1}`, url: `https://${h}.example.org/post/${i + 1}`, snippet: SOURCE_TEXTS[i] }));
+const publishedAt = '2026-12-10';
+const runnerFor = (upstream, results = found) => createResearchRunner({
+  upstream, search: async () => results,
+  fetchSource: async url => { const i = results.findIndex(r => r.url === url); if (i === 3) throw new Error('blocked'); return { title: results[i].title, url, publisher: 'p' + i, publishedAt, text: SOURCE_TEXTS[i] }; },
+  store, clock: () => new Date(now), isBusy: () => false, lock: createBackgroundLock(), notify: async e => { notices.push(e); }
+}, { leakGuard: createLeakGuard(), auto: false });
+function topicWithPost(urls) {
+  const topic = store.addTopic({ name: '로컬 모델' });
+  const old = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'web', requestKey: 'web:old-post-xx' }).job;
+  store.saveReview(old.id, { title: '지난 글', summary: '요약', body: '본문 [1].', tags: [], sources: urls.map((url, i) => ({ n: i + 1, title: '자료', url, method: 'original' })) });
+  now += 86400000;
+  return topic;
+}
+
+test('an automatic run with no news since the last post ends as failed(no_news): not counted, Nijika told, no model writing', async () => {
+  const topic = topicWithPost(found.slice(0, 3).map(r => r.url));
+  const job = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:t1' }).job;
+  const upstream = fakeUpstream(), runner = runnerFor(upstream);
+  await runner.tick(); runner.close();
+  const done = store.getJob(job.id);
+  assert.deepEqual([done.state, done.failure], ['failed', 'no_news']);
+  assert.ok(upstream.calls.every(c => !c.messages[0].content.includes('문단 개요를 만들어요')));       // stopped before the outline
+  assert.ok(upstream.calls[0].messages[0].content.includes('2026-12-09 이후 소식 위주'));
+  assert.equal(notices[0].reason, 'no_news'); assert.equal(notices[0].text, '지난 글 이후 새 소식이 적어요');
+  // failed jobs are not counted: the day still has room for the owner's own request
+  assert.equal(store.createJob({ topicText: '다른 주제', trigger: 'web', requestKey: 'web:after-no-news' }).duplicate, false);
+});
+
+test('enough new originals pass; a first post and a handwritten request are never judged', async () => {
+  const fresh = found.map(r => ({ ...r, url: r.url.replace('.example.org', '-new.example.org') }));
+  const topic = topicWithPost(found.map(r => r.url));
+  const auto = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:t2' }).job;
+  await runnerFor(fakeUpstream(), fresh).tick();
+  assert.equal(store.getJob(auto.id).state, 'stored');
+  // handwritten request on the same topic with the same old sources: no news check (the gate may still object, but never no_news)
+  store.setState(auto.id, 'withdrawn'); now += 86400000;
+  const manual = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'web', requestKey: 'web:manual-xx1' });
+  const upstream = fakeUpstream(); await runnerFor(upstream).tick();
+  assert.notEqual(store.getJob(manual.job.id).failure, 'no_news');
+  assert.ok(!upstream.calls[0].messages[0].content.includes('이후 소식 위주'));
+});
+
+test('an automatic run on a topic with no earlier post is not judged', async () => {
+  const topic = store.addTopic({ name: '새 주제' });
+  const job = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:t3' }).job;
+  const upstream = fakeUpstream(); await runnerFor(upstream).tick();
+  assert.notEqual(store.getJob(job.id).failure, 'no_news'); assert.ok(!upstream.calls[0].messages[0].content.includes('이후 소식 위주'));
+});

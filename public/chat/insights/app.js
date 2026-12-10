@@ -10,7 +10,10 @@ const api = async (path, options = {}) => {
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
 const time = v => v ? new Date(v).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) : '';
 const STATE = { queued: '대기', researching: '자료 찾는 중', outlining: '개요 쓰는 중', drafting: '글 쓰는 중', checking: '검사 중', reviewing: '대조 검수 중', stored: '승인 대기', held: '멈춤', failed: '실패', withdrawn: '거둠', published: '공개됨' };
-const REASON = { search_unavailable: '검색 연결 실패', too_few_sources: '자료 부족', no_thesis: '쓸 거리 없음', model_error: '모델 오류', busy: '대화에 밀림', timeout: '시간 초과', interrupted: '재시작으로 끊김', check_failed: '검사 미통과', review_unparsable: '검수 답 못 읽음', approval_hold: '보류함', approval_expired: '승인 만료', leak_queries: '안전한 검색어 없음', review_queue_full: '검토 대기 가득' };
+const REASON = { search_unavailable: '검색 연결 실패', too_few_sources: '자료 부족', no_thesis: '쓸 거리 없음', model_error: '모델 오류', busy: '대화에 밀림', timeout: '시간 초과', interrupted: '재시작으로 끊김', check_failed: '검사 미통과', review_unparsable: '검수 답 못 읽음', approval_hold: '보류함', approval_expired: '승인 만료', leak_queries: '안전한 검색어 없음', review_queue_full: '검토 대기 가득', no_news: '새 소식 적음' };
+const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const OUTCOME = { skipped_limit: '하루·주 상한이라 쉼', skipped_reviews: '검토 대기가 가득해 쉼', skipped_leak: '주제에 금지어가 있어 쉼', skipped_no_topic: '켜진 주제가 없어 쉼', missed: '시각을 놓침(서버가 꺼져 있었어요)' };
+const slotText = iso => iso ? new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 let tab = 'jobs', refreshTimer = null;
 
 const pill = (text, kind = '') => el('span', text, `ins-pill ${kind}`);
@@ -25,7 +28,7 @@ async function renderJobs(panel) {
   if (!jobs.length) panel.append(el('p', '아직 작업이 없어요.', 'muted'));
   for (const job of jobs) {
     const card = el('div', undefined, 'ins-item'), info = el('div');
-    info.append(el('h3', `#${job.code} ${job.topicText}`), pill(STATE[job.state] || job.state, ['failed', 'held'].includes(job.state) ? 'bad' : job.state === 'published' ? 'ok' : ''), el('span', `${time(job.updatedAt)}${job.failure ? ' · ' + (REASON[job.failure] || job.failure) : ''}`, 'muted'));
+    info.append(el('h3', `#${job.code} ${job.topicText}`), job.trigger === 'schedule' ? pill('자동') : el('span'), pill(STATE[job.state] || job.state, ['failed', 'held'].includes(job.state) ? 'bad' : job.state === 'published' ? 'ok' : ''), el('span', `${time(job.updatedAt)}${job.failure ? ' · ' + (REASON[job.failure] || job.failure) : ''}`, 'muted'));
     const actions = el('div', undefined, 'ins-row');
     if (['held', 'stored'].includes(job.state) && job.redrafts < 2) { const b = el('button', '다시 쓰기'); b.onclick = () => guarded(b, async () => { const memo = prompt('다시 쓸 때 반영할 메모(선택)', ''); if (memo === null) return; await post(`/jobs/${job.id}/redraft`, { note: memo }); await show(); }); actions.append(b); }
     if (!['published', 'withdrawn'].includes(job.state)) { const b = el('button', '거두기', 'danger'); b.onclick = () => guarded(b, async () => { if (!confirm('이 작업을 거둘까요?')) return; await post(`/jobs/${job.id}/withdraw`); await show(); }); actions.append(b); }
@@ -43,19 +46,40 @@ async function renderPosts(panel, status) {
     card.append(info); panel.append(card);
   }
 }
+function lastText(schedule) {
+  if (!schedule.lastOutcome) return '아직 없어요';
+  const o = schedule.lastOutcome, j = schedule.lastJob;
+  const result = o.startsWith('queued:') ? (j ? (j.failure ? (REASON[j.failure] || j.failure) : STATE[j.state] || j.state) : '접수함') : OUTCOME[o] || o;
+  return `${time(schedule.lastAt)} · ${result}`;
+}
+function scheduleCard(schedule) {
+  const card = el('div', undefined, 'ins-card'), on = Object.assign(el('input'), { type: 'checkbox', checked: schedule.enabled }), clock = Object.assign(el('input'), { type: 'time', value: schedule.time, required: true });
+  const days = el('div', undefined, 'ins-row'), boxes = DAYS.map((name, d) => { const b = Object.assign(el('input'), { type: 'checkbox', checked: schedule.days.includes(d) }), label = el('label', undefined, 'ins-day'); label.append(b, document.createTextNode(name)); days.append(label); return b; });
+  const save = el('button', '저장', 'primary'), onLabel = el('label', undefined, 'ins-day'); onLabel.append(on, document.createTextNode('자동 실행 켜기'));
+  save.onclick = () => guarded(save, async () => {
+    const picked = boxes.flatMap((b, d) => b.checked ? [d] : []);
+    if (picked.length < 1 || picked.length > 2) throw Error('요일은 1~2개만 고를 수 있어요.');
+    await api('/schedule', { method: 'PUT', body: JSON.stringify({ enabled: on.checked, days: picked, time: clock.value }) }); await show();
+  });
+  card.append(el('h3', '자동 실행'), onLabel, el('label', '요일 (최대 2개)'), days, el('label', '시각 (한국 시간)'), clock, el('p'), save,
+    el('p', schedule.enabled ? `다음 실행: ${slotText(schedule.next)}${schedule.nextTopic ? ` · 주제 «${schedule.nextTopic}»` : ' · 켜진 주제가 없어요'}` : '꺼져 있어요. 켜기 전에는 아무것도 돌지 않아요.', 'muted'), el('p', `마지막: ${lastText(schedule)}`, 'muted'));
+  return card;
+}
 async function renderTopics(panel) {
-  const { topics } = await api('/topics');
+  const [{ topics }, { schedule }] = await Promise.all([api('/topics'), api('/schedule')]);
+  panel.append(scheduleCard(schedule), el('h3', '주제 (다음 차례 순)'));
   const form = el('form', undefined, 'ins-card');
   form.append(el('label', '주제 추가'), Object.assign(el('input'), { id: 'topic-name', placeholder: '이름 (40자 이내)', maxLength: 40, required: true }), el('label', '방향 (선택)'), Object.assign(el('input'), { id: 'topic-direction', placeholder: '어떤 관점으로 쓸지', maxLength: 300 }), el('label', '제외어 (쉼표로 구분, 선택)'), Object.assign(el('input'), { id: 'topic-exclude' }));
   const add = el('button', '주제 추가', 'primary'); add.type = 'submit'; form.append(el('p'), add);
   form.onsubmit = e => { e.preventDefault(); guarded(add, async () => { await post('/topics', { name: $('#topic-name').value, direction: $('#topic-direction').value, exclude: $('#topic-exclude').value.split(',').map(s => s.trim()).filter(Boolean) }); await show(); }); };
   panel.append(form);
   for (const t of topics) {
-    const card = el('div', undefined, 'ins-item'), info = el('div'); info.append(el('h3', `${t.id}. ${t.name}`), el('p', t.direction || '방향 없음', 'muted'), pill(t.enabled ? '켜짐' : '꺼짐', t.enabled ? 'ok' : ''));
-    const actions = el('div', undefined, 'ins-row'), now = el('button', '지금 쓰기'), toggle = el('button', t.enabled ? '끄기' : '켜기');
+    const card = el('div', undefined, 'ins-item'), info = el('div'); const lj = t.lastJob; info.append(el('h3', `${t.nextUp ? t.nextUp + '번째 · ' : ''}${t.id}. ${t.name}`), el('p', t.direction || '방향 없음', 'muted'), pill(t.enabled ? '켜짐' : '꺼짐', t.enabled ? 'ok' : ''), el('span', `마지막 ${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' }) : '—'}${lj ? ' · 최근 결과 ' + (lj.failure ? (REASON[lj.failure] || lj.failure) : STATE[lj.state] || lj.state) : ''}`, 'muted'));
+    const actions = el('div', undefined, 'ins-row'), now = el('button', '지금 쓰기'), edit = el('button', '고치기'), toggle = el('button', t.enabled ? '끄기' : '켜기');
+    edit.onclick = () => guarded(edit, async () => { const direction = prompt('방향 (300자 이내)', t.direction); if (direction === null) return; const exclude = prompt('제외어 (쉼표로 구분)', t.exclude.join(', ')); if (exclude === null) return; await api('/topics/' + t.id, { method: 'PATCH', body: JSON.stringify({ direction, exclude: exclude.split(',').map(x => x.trim()).filter(Boolean) }) }); await show(); });
     now.onclick = () => guarded(now, async () => { await post('/jobs', { topicId: t.id, requestId: crypto.randomUUID() }); tab = 'jobs'; await show(); });
     toggle.onclick = () => guarded(toggle, async () => { await api('/topics/' + t.id, { method: 'PATCH', body: JSON.stringify({ enabled: !t.enabled }) }); await show(); });
-    actions.append(now, toggle); card.append(info, actions); panel.append(card);
+    actions.append(now, edit, toggle); card.append(info, actions); panel.append(card);
   }
   const { base, terms } = await api('/blocklist'), box = el('div', undefined, 'ins-card'), area = el('textarea');
   area.style.minHeight = '110px'; area.value = terms.join('\n');
