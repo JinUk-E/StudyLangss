@@ -57,7 +57,7 @@ test('topics are ordered by the longest unused first; never used first, ties by 
 
 test('freshness: needs three new originals, one of them dated; same article at another address is not new', () => {
   const s = (n, url, publishedAt = null, method = 'original') => ({ n, url, publishedAt, method });
-  const history = { latestAt: '2026-12-03T05:00:00.000Z', urls: ['https://old.example.org/a/?utm=1#x'] };
+  const history = { latestAt: '2026-12-03T05:00:00.000Z', urls: ['https://old.example.org/a/?utm_source=1#x'] };
   const check = pack => judgeFreshness({ pack, history, recent: [{ id: 'p', urls: ['https://seen.example.org/b'] }] });
   const three = [s(1, 'https://n1.example.org/x', '2026-12-08'), s(2, 'https://n2.example.org/x'), s(3, 'https://n3.example.org/x')];
   assert.deepEqual(check(three), { ok: true, fresh: 3, dated: 1, since: '2026-12-03' });
@@ -67,7 +67,13 @@ test('freshness: needs three new originals, one of them dated; same article at a
   assert.equal(check([...three.slice(0, 2), s(3, 'https://seen.example.org/b/', '2026-12-08')]).ok, false); // seen in the last 90 days
   assert.equal(check([...three.slice(0, 2), s(3, 'https://n3.example.org/x', '2026-12-03')]).ok, false);   // published on or before the last post
   assert.equal(check([...three.slice(0, 2), s(3, 'https://n3.example.org/x', '2026-12-08', 'snippet')]).ok, false);
-  assert.equal(normalizeUrl('https://Example.org/A/b/?q=1#z'), normalizeUrl('https://example.org/A/b'));
+  assert.equal(normalizeUrl('https://Example.org/A/b/?utm_source=x&fbclid=1&ref=t#z'), normalizeUrl('https://example.org/A/b'));
+  assert.equal(normalizeUrl('https://n.example.org/articleView.html?b=2&idxno=123'), normalizeUrl('https://n.example.org/articleView.html?idxno=123&b=2&utm_medium=m'));
+  assert.notEqual(normalizeUrl('https://n.example.org/articleView.html?idxno=123'), normalizeUrl('https://n.example.org/articleView.html?idxno=124'));
+  // articles told apart only by their query are different articles; the same article twice counts once
+  const byQuery = [1, 2, 3].map(i => s(i, `https://n.example.org/articleView.html?idxno=${i}&utm_source=a`, '2026-12-08'));
+  assert.equal(check(byQuery).fresh, 3);
+  assert.equal(check([...byQuery.slice(0, 2), s(3, 'https://n.example.org/articleView.html?idxno=1', '2026-12-08'), s(4, 'https://n.example.org/articleView.html/?idxno=2&fbclid=z')]).fresh, 2);
 });
 
 let dir, store, now, submitter, notices, schedulers;
@@ -84,6 +90,9 @@ test('settings: off by default, one row, one or two weekdays, HH:MM; turning on 
   const saved = store.setSchedule({ enabled: true, days: [4, 1], time: '03:30' });
   assert.deepEqual([saved.enabled, saved.days, saved.lastSlot], [true, [1, 4], THU]);
   now += 3600000; assert.equal(store.setSchedule({ enabled: true, days: [1, 4], time: '03:30' }).lastSlot, THU);
+  store.setSchedule({ enabled: false, days: [1, 4], time: '03:30' });
+  now = Date.parse(MON) + 60000; assert.equal(store.setSchedule({ enabled: true, days: [1, 4], time: '03:30' }).lastSlot, MON);   // off and on again: the slot passed meanwhile is not run
+  now = Date.parse(THU) + 3600000;
   assert.equal(store.setSchedule({ enabled: true, days: [1, 4], time: '04:30' }).lastSlot, '2026-12-09T19:30:00.000Z');   // a new time never runs the moment it is saved
   store.recordSchedule({ outcome: 'missed' }); assert.equal(store.getSchedule().lastSlot, '2026-12-09T19:30:00.000Z');
 });
@@ -100,7 +109,9 @@ test('a due slot queues one job for the longest unused enabled topic, once, even
   assert.equal(await first.tick(), null); assert.equal(await scheduler().tick(), null);   // same minute, and a restarted scheduler
   assert.equal(jobsOf('schedule').length, 1);
   store.db.prepare('UPDATE insight_schedule SET lastSlot=?').run(null);                   // a crash between submit and record: the request key still makes it one job
-  assert.equal(await scheduler().tick(), outcome); assert.equal(jobsOf('schedule').length, 1);
+  store.setTopicEnabled(a.id, false); store.setTopicEnabled(b.id, false);                  // and a topic that turned unusable meanwhile cannot cause a wrong skip
+  assert.equal(await scheduler().tick(), outcome); assert.equal(jobsOf('schedule').length, 1); assert.deepEqual(notices, []);
+  store.setTopicEnabled(a.id, true); store.setTopicEnabled(b.id, true);
   assert.equal(store.getJob(job.id).requestKey, `schedule:${THU}`);
   assert.deepEqual(notices, []);
   // the next slot picks the other topic: the first one was just used
@@ -198,6 +209,10 @@ test('admin API: schedule read and write, topic list in next-up order, topic edi
   assert.equal((await call('/topics/2', 'PATCH', { direction: '새 방향', exclude: ['제외'] })).value.topic.direction, '새 방향');
   await assert.rejects(call('/topics/2', 'PATCH', { direction: '모래게임즈 얘기', exclude: [] }), e => e.status === 400);
   assert.equal((await call('/topics/2', 'PATCH', { enabled: false })).value.topic.enabled, false);
+  const only = (await call('/topics/2', 'PATCH', { exclude: ['하나'] })).value.topic;       // one side only: the other keeps its value
+  assert.deepEqual([only.direction, only.exclude], ['새 방향', ['하나']]);
+  const other = (await call('/topics/2', 'PATCH', { direction: '다른 방향' })).value.topic;
+  assert.deepEqual([other.direction, other.exclude], ['다른 방향', ['하나']]);
 });
 
 // ---- the news check inside the runner (fake model, fake search, fake clock)

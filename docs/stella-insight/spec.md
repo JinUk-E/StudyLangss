@@ -147,6 +147,7 @@ D1 전체 공개+1단계 noindex+`members` 칸 · D2 니지카 [승인][보류] 
 - `dueSlot({now, days, time, lastSlot, graceMs})`: 지금 이전(포함) 가장 최근 회차 S. `S ≤ lastSlot`이면 `idle`, `now − S ≤ graceMs`(`LIMITS.schedule.graceMs`, 6시간)이면 `due`, 그 밖은 `missed`(lastSlot을 S로 적고 다음 회차를 기다린다, 니지카에는 알리지 않고 화면에만 남긴다). 쉬었다 깨어도 가장 최근 회차 하나만 본다.
 - 주제: `enabled=1`을 `lastUsedAt` 오래된 순(없으면 먼저), 같으면 `id` 순으로 첫 번째. 없으면 `skipped_no_topic`. `lastUsedAt`은 접수 때 갱신되므로 실패해도 다음 회차는 다른 주제다.
 - 접수: `submit({topicId, trigger:'schedule', requestKey:'schedule:<회차 ISO>'})` 하나만 부른다. 회차당 한 작업은 `requestKey` UNIQUE가 보장한다. 같은 회차에 다음 주제를 다시 시도하지 않는다.
+- 접수 전에 `requestKey`가 `schedule:<회차>`인 작업이 이미 있는지 먼저 본다(접수 직후 크래시). 있으면 그 회차는 끝난 것이고 주제 고르기·접수를 다시 하지 않는다.
 - 결과와 상관없이 `lastSlot`을 적는다. 단 거절 사유가 «작업 진행 중(409)»일 때만 적지 않아 유예 안에서 다음 분에 다시 시도한다. 접수 거절은 `reason` 코드(`running`·`day`·`week`·`reviews`·`leak`·`no_topic`)로 구분한다.
 
 ### 14.3 새 소식 판정 (`lib/insight/freshness.mjs`, 순수)
@@ -154,13 +155,13 @@ D1 전체 공개+1단계 noindex+`members` 칸 · D2 니지카 [승인][보류] 
 작업기 `research()`가 자료 묶음을 만든 직후, 개요 앞에서. `trigger==='schedule'`이고 같은 `topicId`의 지난 글(`review`·`published`·`unpublished`)이 있을 때만 판정한다(첫 글·수동 작업은 판정하지 않는다).
 
 - 기준 = 그 주제 최신 글의 `createdAt`(한국 날짜). 과거 URL = 그 주제 모든 지난 글의 출처 ∪ 최근 90일 출처.
-- 새 자료 = `method==='original'`이고 정규화한 URL(소문자 호스트+경로, 쿼리·`#`·끝 `/` 제거)이 과거에 없고, `publishedAt`이 없거나 기준 날짜보다 뒤인 것.
+- 새 자료 = `method==='original'`이고 정규화한 URL(소문자 호스트+경로+쿼리, `#`·끝 `/`·추적 파라미터 `utm_*`·`fbclid`·`gclid`·`dclid`·`msclkid`·`mc_cid`·`mc_eid`·`igshid`·`ref`·`ref_src`·`spm`만 제거, 남은 쿼리는 키 순으로 정렬해 `articleView.html?idxno=123` 같은 기사 번호는 보존)이 과거에 없고, 같은 정규화 URL은 한 번만 세고, `publishedAt`이 없거나 기준 날짜보다 뒤인 것.
 - 통과 = 새 자료 ≥ 3 그리고 그중 발행일이 확인된 것 ≥ 1(`LIMITS.freshness`). 실패는 `failed(no_news)`, 상한에 세지 않는다.
 - 자동 작업의 검색어 지시에 «<기준 날짜> 이후 소식 위주» 한 줄을 더한다. 지난 글 제목·본문은 모델에 넣지 않는다. 판정을 통과해도 게이트 `duplicate`가 안전망이다.
 
 ### 14.4 화면과 알림
 
-- 관리 «주제» 탭: 맨 위 «자동 실행» 카드(켜기·요일 최대 2개·시각·다음 실행 시각과 주제·마지막 결과), 아래에 **다음 차례 순** 주제 목록(마지막 사용일·최근 작업 결과·«지금 쓰기»·«고치기»·켜기/끄기). 손으로 순서를 바꾸지 않는다. «고치기»는 `direction`·`exclude`만 바꾼다(`PATCH /topics/<id>`, 저장 때 유출 검사). 주제 삭제·이름 수정은 없다. 작업 목록의 시작 경로 `schedule`은 «자동»으로 보인다.
+- 관리 «주제» 탭: 맨 위 «자동 실행» 카드(켜기·요일 최대 2개·시각·다음 실행 시각과 주제·마지막 결과), 아래에 **다음 차례 순** 주제 목록(마지막 사용일·최근 작업 결과·«지금 쓰기»·«고치기»·켜기/끄기). 손으로 순서를 바꾸지 않는다. «고치기»는 `direction`·`exclude`만 바꾼다(`PATCH /topics/<id>`, 한쪽만 보내면 다른 쪽은 기존 값을 유지, 저장 때 유출 검사). 주제 삭제·이름 수정은 없다. 작업 목록의 시작 경로 `schedule`은 «자동»으로 보인다.
 - 니지카: 자동 작업과 관련된 메시지는 모두 `disable_notification: true`.
 
 | 때 | 문구 |

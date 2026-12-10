@@ -63,6 +63,9 @@ test('no_news is one silent line with the topic and the next run; no reasons, no
   assert.equal(line.payload.disable_notification, true);
   assert.match(line.payload.text, /^이번 회차는 «로컬 모델»에 새 소식이 적어 건너뛰었어요\. 다음 자동 실행: \d+\/\d+\([일월화수목금토]\) 03:30$/);
   assert.equal(line.payload.text.split('\n').length, 1);
+  store.setSchedule({ enabled: false, days: [1, 4], time: '03:30' }); calls.length = 0;
+  const off = job('schedule', '두번째'); await agent.notifyInsight({ kind: 'failed', job: store.setState(off.id, 'failed', { failure: 'no_news' }) });
+  assert.equal(sent()[0].payload.text, '이번 회차는 «두번째»에 새 소식이 적어 건너뛰었어요. 자동 실행은 꺼져 있어요');
 });
 
 test('skipped runs: one silent line each, with the reason and the next time; a banned topic is named by number only', async () => {
