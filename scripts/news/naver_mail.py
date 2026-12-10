@@ -17,8 +17,16 @@ from email.utils import parsedate_to_datetime
 SERVICE = 'org.starlightforge.naver-mail'
 KEYWORDS = re.compile(r'채용|면접|입사지원|지원서|서류전형|합격|불합격|전형결과|인재영입|recruit|interview|job application|hiring', re.I)
 
+# 파이썬이 모르는 한글 인코딩 별칭(예: cseuckr). 모르는 이름 하나 때문에 메일 조회 전체가 실패하지 않게 한다.
+KOREAN_ALIASES = {'cseuckr': 'cp949', 'ks_c_5601-1987': 'cp949', 'ks_c_5601_1987': 'cp949', 'ksc5601': 'cp949', 'euckr': 'cp949', 'euc-kr': 'cp949', 'x-windows-949': 'cp949', 'ms949': 'cp949'}
+
+def decode_bytes(data, charset):
+    name = (charset or 'utf-8').strip().lower()
+    try: return data.decode(KOREAN_ALIASES.get(name, name), errors='replace')
+    except LookupError: return data.decode('utf-8', errors='replace')
+
 def decode(value):
-    return ''.join(part.decode(enc or 'utf-8', errors='replace') if isinstance(part, bytes) else part for part, enc in email.header.decode_header(value or ''))[:500]
+    return ''.join(decode_bytes(part, enc) if isinstance(part, bytes) else part for part, enc in email.header.decode_header(value or ''))[:500]
 
 def setup():
     existing = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', SERVICE], capture_output=True, timeout=15)
@@ -82,8 +90,7 @@ def schedule_hints(raw):
         if part.get_content_type() not in ('text/plain', 'text/html'): continue
         payload = part.get_payload(decode=True)
         if not payload: continue
-        try: text = payload[:131072].decode(part.get_content_charset() or 'utf-8', errors='replace')
-        except LookupError: text = payload[:131072].decode('utf-8', errors='replace')
+        text = decode_bytes(payload[:131072], part.get_content_charset())
         if part.get_content_type() == 'text/html':
             parser = TextOnly(); parser.feed(text); text = ''.join(parser.parts)
         parts.append(text[:60000])

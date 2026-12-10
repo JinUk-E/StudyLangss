@@ -31,6 +31,13 @@ class Tests(unittest.TestCase):
 
 
 class BodyTests(unittest.TestCase):
+    def test_unknown_korean_charset_alias_does_not_fail(self):
+        raw = '면접 안내'.encode('euc-kr')
+        encoded = '=?cseuckr?B?' + __import__('base64').b64encode(raw).decode() + '?='
+        self.assertEqual(module.decode(encoded), '면접 안내')
+        self.assertEqual(module.decode_bytes(raw, 'ks_c_5601-1987'), '면접 안내')
+        self.assertEqual(module.decode_bytes('안내'.encode('utf-8'), 'x-no-such-charset'), '안내')
+
     def test_schedule_hints_extracts_dates_without_body(self):
         raw = ('Content-Type: text/plain; charset=utf-8\r\n\r\n'
                '면접 일정: 2026년 11월 13일 오후 7시 30분\n'
