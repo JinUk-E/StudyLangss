@@ -9,7 +9,7 @@ import { createInsightSubmitter } from '../lib/insight/trigger.mjs';
 import { createLeakGuard } from '../lib/stella-research/leak-guard.mjs';
 
 const ORIGIN = 'https://starlightforge.duckdns.org';
-let dir, store, agent, calls, secret, now, kicked, webhook, nextMessage, chatAnswers, failSend;
+let dir, store, agent, calls, secret, now, kicked, webhook, nextMessage, chatAnswers, failSend, failPlain;
 const clock = () => new Date(now);
 const sent = method => calls.filter(c => c.method === method);
 const tick = () => agent.sendInsightApprovals();
@@ -27,7 +27,7 @@ async function pendingRequest(title = '로컬 모델 이야기') {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'ins-tg-')); now = Date.parse('2026-12-09T03:00:00Z'); seq = 0; failSend = false; calls = []; kicked = 0; nextMessage = 100;
+  dir = mkdtempSync(join(tmpdir(), 'ins-tg-')); now = Date.parse('2026-12-09T03:00:00Z'); seq = 0; failSend = false; failPlain = false; calls = []; kicked = 0; nextMessage = 100;
   store = createInsightsStore({ file: join(dir, 'i.sqlite'), clock });
   const submitter = createInsightSubmitter({ store, leakGuard: createLeakGuard(), kick: () => { kicked++; } });
   webhook = { url: ORIGIN + '/api/chat/telegram/webhook', allowed_updates: ['message'] };
@@ -37,6 +37,7 @@ beforeEach(async () => {
     if (method === 'getMe') return { is_bot: true, username: 'Bochi_j_bot' };
     if (method === 'setWebhook') { secret = payload.secret_token; webhook = { url: payload.url, allowed_updates: payload.allowed_updates }; return true; }
     if (method === 'getWebhookInfo') return webhook;
+    if (method === 'sendMessage' && !payload.reply_markup && failPlain) throw new Error('network');
     if (method === 'sendMessage' && payload.reply_markup) { if (failSend) throw new Error('network'); return { message_id: nextMessage++ }; }
     return {};
   };
@@ -161,8 +162,49 @@ test('turning the buttons on adds callback_query and nothing else', async () => 
   assert.equal(await agent.update(secret, msg(80, 42, '평소 대화')), true);
 });
 
-test('problem notices are one line to the paired chat and never include article text', async () => {
-  const job = store.createJob({ topicText: '알림', trigger: 'web', requestKey: 'web:notice-key' }).job;
-  await agent.notifyInsight({ kind: 'failed', job, text: '자료가 부족해요' });
-  const [message] = sent('sendMessage'); assert.equal(message.payload.chat_id, '42'); assert.ok(message.payload.text.includes(job.code)); assert.ok(message.payload.text.includes('자료가 부족해요')); assert.ok(!message.payload.text.includes('\n'));
+const stop = (state, failure, patch = {}) => {
+  const job = store.createJob({ topicText: '유니티 cli', trigger: 'web', requestKey: 'web:rep-' + Math.random().toString(36).slice(2, 10) }).job;
+  return store.setState(job.id, state, { failure, ...patch });
+};
+const reasons = ['length: 본문이 1441자예요(1500~2500자)', 'format: 코드 블록과 큰 제목을 쓰지 않아요', 'citations: 각주 없는 문단이 1개예요: «' + 'Unity CLI는 GUI 없이 빌드를 돌리는 방법을 소개하는 아주 긴 인용 문장이에요 계속' + '…»', 'style: 해요체 문장이 48%예요(85% 이상), 줄표를 쓰지 않아요', 'x: 다섯째', 'y: 여섯째는 잘려요'];
+
+test('a held job is reported once: topic, check codes with reasons, admin link, no draft text', async () => {
+  const job = stop('held', 'check_failed', { checks: { ok: false, results: [], reasons }, draft: JSON.stringify({ head: { title: '비밀 제목' }, body: '비밀 본문이에요' }) });
+  await agent.notifyInsight({ kind: 'held', job });
+  const [report] = sent('sendMessage'); assert.ok(report);
+  const text = report.payload.text;
+  assert.equal(report.payload.chat_id, '42'); assert.match(text, new RegExp(`#${job.code}`)); assert.ok(text.includes('주제: 유니티 cli'));
+  assert.ok(text.includes('- length: 본문이 1441자예요(1500~2500자)')); assert.ok(text.includes('style: 해요체 문장이 48%예요'));
+  assert.equal(text.split('\n').filter(l => l.startsWith('- ')).length, 5); assert.ok(!text.includes('여섯째'));
+  assert.ok(text.includes(`${ORIGIN}/chat/insights/`)); assert.ok(!text.includes('비밀'));
+  const quote = /«([^»]*)»/.exec(text)[1]; assert.ok(quote.length <= 41);
+  await tick(); await agent.notifyInsight({ kind: 'held', job }); assert.equal(sent('sendMessage').length, 1);
+});
+
+test('a failed job is reported with its failure text; owner holds and expiries are not', async () => {
+  stop('failed', 'too_few_sources'); stop('held', 'approval_hold'); stop('held', 'approval_expired');
+  await tick();
+  const messages = sent('sendMessage'); assert.equal(messages.length, 1);
+  assert.match(messages[0].payload.text, /완성하지 못했어요/); assert.ok(messages[0].payload.text.includes('too_few_sources: 자료가 부족해요'));
+});
+
+test('a redraft that stops again is reported again, but the same draftRev is not', async () => {
+  const first = stop('held', 'check_failed', { checks: { ok: false, results: [], reasons: ['length: 짧아요'] } });
+  await tick(); assert.equal(sent('sendMessage').length, 1);
+  const queued = store.redraft(first.id, ''); assert.equal(queued.draftRev, 2);
+  store.setState(first.id, 'held', { failure: 'check_failed', checks: { ok: false, results: [], reasons: ['style: 해요체 낮음'] } });
+  await tick(); await tick(); assert.equal(sent('sendMessage').length, 2); assert.ok(sent('sendMessage')[1].payload.text.includes('style: 해요체 낮음'));
+});
+
+test('unpaired chats wait: nothing is claimed or sent', async () => {
+  const unpaired = createTelegramAgent({ directory: join(dir, 'u2'), keychain: { read: async () => 'token' }, upstream: {}, planner: {}, insights: { store, submitter: { submit() {} }, origin: ORIGIN }, api: async () => ({}) });
+  const job = stop('held', 'check_failed', { checks: { ok: false, results: [], reasons: ['length: 짧아요'] } });
+  await unpaired.sendInsightApprovals(); assert.equal(store.getJob(job.id).reportedRev, null); assert.equal(sent('sendMessage').length, 0);
+});
+
+test('a failed send releases the report and does not retry within a minute', async () => {
+  const job = stop('held', 'check_failed', { checks: { ok: false, results: [], reasons: ['length: 짧아요'] } });
+  failPlain = true; await tick(); await tick();
+  assert.equal(sent('sendMessage').length, 1); assert.equal(store.getJob(job.id).reportedRev, null);
+  failPlain = false; assert.equal(store.claimNextReport().id, job.id);
 });

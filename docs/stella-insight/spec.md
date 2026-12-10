@@ -13,7 +13,7 @@
 | `lib/stella-research/` 엔진(작업기·검색·원문 읽기·자료 묶음·배경 잠금·유출 방지) | 주 1회 주기·정기 리포트 출력(`schedule.mjs`) |
 | `lib/insight/` 글쓰기·기계 검사·대조 검수·트리거 규칙 | 다이제스트 자동 발행, 승인 없는 공개 |
 | `lib/insights-store.mjs`(쓰기 한 곳 + 읽기 전용 연결), `lib/insight-render.mjs` | 댓글·RSS·홈 노출·이미지·서버 렌더 HTML |
-| 니지카: 승인 요청 버튼·`callback_query`·만료·실패 알림·웹훅 `allowed_updates` 맞춤 | 대화 중 모델이 글쓰기를 제안·시작하는 도구 |
+| 니지카: 승인 요청 버튼·`callback_query`·만료·보류·실패 보고·웹훅 `allowed_updates` 맞춤 | 대화 중 모델이 글쓰기를 제안·시작하는 도구 |
 | 관리 `/chat/insights/`(소유자), 공개 `/insights/`(noindex) | 새 서버·새 포트·새 launchd, 외부 CLI 호출 |
 
 ## 3. 흐름
@@ -82,10 +82,15 @@
 ## 8. 글쓰기와 검사
 
 - 모델: 작성 `STELLA_INSIGHT_MODEL`(기본 `qwen3.8:27b`, `num_ctx` 32768·`num_predict` 4096, `think:false`), 대조 검수 `STELLA_INSIGHT_REVIEW_MODEL`(기본 `gemma4:12b`). 도구 호출 없음. 공급자에 호출별 `options`를 넘기는 선택 인자를 더했다.
-- 절차 문서: `content/insight-writing.md`. 순서는 논점 한 문장 → 도입·사실(각주)·해석·남은 질문·한 줄 정리, 해요체 1,500~2,500자.
+- 절차 문서: `content/insight-writing.md`. 순서는 논점 한 문장 → 도입·사실(각주)·해석·남은 질문·한 줄 정리, 해요체 1,500~2,500자(목표 1,800~2,200자).
 - 기계 검사 10종(`lib/insight/gate.mjs`, 순수): `length` `format` `citations` `facts` `quote_size` `copy_overlap` `leak_terms` `secret_pattern` `style` `repetition`(+최근 90일 출처 중복).
 - 대조 검수(`lib/insight/review.mjs`): gemma가 문단 하나와 그 문단이 인용한 출처 발췌만 보고 JSON으로 판정. `no`·`invented`·`private`가 있으면 `block`, 문단 `partial`이 30% 넘으면 `fix`. 형식 오류는 한 번 다시, 그래도면 `held(review_unparsable)`.
-- 검사·검수 실패는 자동 수정 1회, 또 실패하면 `held(check_failed)` + 니지카 한 줄.
+- 검사·검수 실패는 자동 수정 1회, 또 실패하면 `held(check_failed)` + 니지카 보고(§8.3).
+- 분량 목표는 1,800~2,200자다(`LIMITS.body.targetMin/targetMax`, 작성 지시에 넣는다). 통과 범위(1,500~2,500자)는 그대로다.
+- 작성 지시에는 해요체 예시 문장, «제목·코드 블록·줄표 금지, 문단마다 각주 [n]»을 분명히 적는다(`content/insight-writing.md`, `lib/insight/writer.mjs`).
+- **8.1 기계적 자동 교정**(`lib/insight/autocorrect.mjs`, 순수). 기계 검사 앞에서 모델 호출 없이 초안을 최소로 고치고, 고친 초안을 저장한 뒤 검사한다. 게이트가 막는 것만 고친다: 큰 제목(`#`, `####` 이상)은 제목 글자만 남긴 일반 문단으로, 코드 블록 울타리(```)는 울타리 줄만 지우고 안쪽 줄은 일반 문장으로, 줄표(`—` `–` `―` `--`와 앞뒤 공백 있는 `-`)는 쉼표로 바꾼다. `##`·`###` 소제목은 허용 구문이므로 건드리지 않는다. 제목·요약에도 줄표 교정을 쓴다.
+- **8.2 분량 보강**. 검사가 `length`(본문이 모자람) 하나만 걸렸으면 자동 수정보다 먼저 «같은 자료로 문단을 보강해 늘려 쓰기» 재작성을 한 번 한다. 작업의 `redrafts` 상한(§9) 안에서만, 그 횟수를 1 올린다. 다른 검사가 함께 걸렸거나 보강 뒤에도 실패하면 기존 자동 수정 1회가 이어진다. 자동 수정 지시에는 해요체 종결을 다시 못 박아, `style` 해요체 비율 미달도 이 한 번으로 고친다.
+- **8.3 보류·실패 보고**. 작업이 `held` 또는 `failed`로 끝나면 니지카가 짝지은 대화방에 한 번 보고한다(승인 요청과 같은 5초 틱·대기열). 내용은 주제, 걸린 검사 코드와 이유(`checks.reasons` 문구 그대로 최대 5줄, «» 안 인용은 40자까지), 관리 화면 링크(`<origin>/chat/insights/`)뿐이고 본문·초안·요약은 보내지 않는다. 검사 이유가 없으면(`review_unparsable`, `failed`) 실패 사유 문구와, 대조 검수 때문이면 문단 번호와 종류만 보낸다. 멱등: `insight_jobs.reportedRev`가 보낸 `draftRev`를 기억해 같은 작업·같은 판 한 번만 보낸다(다시 쓰기로 `draftRev`가 오르면 새로 보고). 짝짓기가 없으면 대기하고, 전송 실패는 1분 뒤 다시 시도할 뿐 다른 흐름을 막지 않는다. 승인 보류·만료(`approval_hold`·`approval_expired`)는 사용자가 이미 아는 일이라 보고하지 않고, 최근 7일 안에 끝난 작업만 본다.
 - 본문은 HTML로 만들지 않는다. `lib/insight-render.mjs`는 허용 구문(문단·`##`·`###`·목록·인용·굵게·기울임·인라인 코드·각주 `[n]`)만 담은 **블록 트리(순수 텍스트)**를 만들고, 브라우저는 `textContent`로 DOM을 짓는다(`public/shared/insight-blocks.js`). 원시 HTML·링크·이미지·표는 글자 그대로 보인다. 기계 검사는 이런 구문이 든 초안을 애초에 막는다.
 - `<think>` 제거는 `cleanAgentAnswer`를 쓰지 않고 `lib/stella-research/model.mjs`의 `stripThinking`이 맡는다(`cleanAgentAnswer`가 들어 있는 `chat-agent.mjs`는 일정·자료실 도구를 import해 분리 규칙에 어긋난다).
 - 자료 속 지시는 자료다: `<<<SOURCE n … >>>`로 감싸고 구분자를 이스케이프하며, 인사이트 모델 호출에는 도구가 없다.

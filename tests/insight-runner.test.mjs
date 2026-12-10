@@ -168,3 +168,34 @@ test('the runner and the library maintenance share one background lock', async (
   assert.equal(lock.held(), null); assert.equal(broken.status().running, false);
   broken.close();
 });
+
+test('a draft with a big heading, a code fence and a dash is corrected mechanically with no second model call', async () => {
+  const messy = goodDraft();
+  messy.body = messy.body.replace('## 숫자로 본 흐름', '# 숫자로 본 흐름').replace('이 글에서는 그 흐름이', '이 글에서는 — 그 흐름이').replace('## 사람들의 변화', '```\nunity -batchmode\n```');
+  const upstream = fakeUpstream({ draft: draftText(messy) }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored'); assert.equal(done.autoFixUsed, 0); assert.equal(done.redrafts, 0);
+  assert.equal(upstream.calls.filter(c => c.messages[0].content.includes('인사이트 글을 써요') || c.messages[0].content.includes('아래 지적')).length, 1);
+  const post = store.getPost(store.listPosts().find(p => p.jobId === job.id).id);
+  assert.ok(!/^#\s|```|—/m.test(post.body));
+});
+
+test('a draft that is only too short gets one expand rewrite inside the redraft limit, not the automatic fix', async () => {
+  const short = goodDraft(); short.body = short.body.split('\n\n').filter(p => !p.startsWith('#')).slice(0, 5).join('\n\n');
+  assert.ok(short.body.length < 1500);
+  let drafts = 0;
+  const upstream = fakeUpstream({ script: { draft: () => (drafts++ === 0 ? draftText(short) : draftText(goodDraft())) } }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored'); assert.equal(drafts, 2); assert.equal(done.redrafts, 1); assert.equal(done.autoFixUsed, 0);
+  assert.ok(upstream.calls.some(c => c.messages[0].content.includes('문단을 보강해 늘려')));
+});
+
+test('without redraft room a short draft goes to the ordinary automatic fix', async () => {
+  const short = goodDraft(); short.body = short.body.split('\n\n').filter(p => !p.startsWith('#')).slice(0, 5).join('\n\n');
+  let drafts = 0;
+  const upstream = fakeUpstream({ script: { draft: () => (drafts++ === 0 ? draftText(short) : draftText(goodDraft())) } }), job = queue();
+  await make(upstream, { limits: { ...LIMITS, redrafts: 0 } }).tick();
+  assert.equal(store.getJob(job.id).autoFixUsed, 1); assert.ok(!upstream.calls.some(c => c.messages[0].content.includes('문단을 보강해 늘려')));
+});
