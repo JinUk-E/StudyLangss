@@ -43,6 +43,8 @@ import { createResearchRunner } from './lib/stella-research/runner.mjs';
 import { createInsightSubmitter, parseInsightCommand } from './lib/insight/trigger.mjs';
 import { createInsightRoutes } from './lib/insight-routes.mjs';
 import { createInsightScheduler } from './lib/insight/scheduler.mjs';
+import { createNewsRunner } from './lib/stella-news/runner.mjs';
+import { createNewsAutoRoutes } from './lib/stella-news/routes.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const telegramKeychain = createTelegramKeychain(root);
@@ -80,6 +82,9 @@ const telegramAgent = createTelegramAgent({ directory:resolve(data,'telegram'), 
 insightRunner = createResearchRunner({ upstream, search: (query, signal, options) => upstream.search(query, signal, options), fetchSource: createSourceFetcher().fetch, store: insights, clock: () => new Date(), isBusy: () => active.size > 0, lock: backgroundLock, notify: event => telegramAgent.notifyInsight(event) },
   { writerModel: process.env.STELLA_INSIGHT_MODEL || 'qwen3.8:27b', reviewModel: process.env.STELLA_INSIGHT_REVIEW_MODEL || 'gemma4:12b', leakGuard });
 const insightScheduler = createInsightScheduler({ store: insights, submitter: insightSubmitter, clock: () => new Date(), notify: event => telegramAgent.notifyInsightSchedule(event) });
+const newsRunner = createNewsRunner({ upstream, search: (query, signal, options) => upstream.search(query, signal, options), fetchSource: createSourceFetcher().fetch, news, clock: () => new Date(), isBusy: () => active.size > 0, lock: backgroundLock, leakGuard },
+  { writerModel: process.env.STELLA_NEWS_MODEL || 'qwen3.8:27b', reviewModel: process.env.STELLA_NEWS_REVIEW_MODEL || 'gemma4:12b', onEvent: event => telegramAgent.notifyNewsAuto(event) });
+const newsAutoRoutes = createNewsAutoRoutes({ news, runner: newsRunner });
 const insightRoutes = createInsightRoutes({ store: insights, submitter: insightSubmitter, runner: insightRunner, leakGuard, blocklistFile, syncWebhook: origin => telegramAgent.syncWebhook(origin), origin: newsOrigin });
 sketches=createSketchWorkflow({db:stores.owner.db,ideas,client:createYuhwaClient({keychain:createYuhwaKeychain(root)}),notify:(image,title)=>telegramAgent.sendSketchPreview(image,title)});
 const ownerLibrary = user => { assert(user.id === 'owner','자료실은 소유자 전용입니다.',403); assert(library,'자료실이 연결되지 않았습니다.',503); return library; };
@@ -248,6 +253,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8` }); return res.end(method === 'HEAD' ? undefined : content);
     }
     if (await insightRoutes({ req, res, path, method, body, json })) return;
+    if (path.startsWith('/api/chat/news/') && await newsAutoRoutes({ req, res, path, method, body, json })) return;
     if (path === '/api/chat/health' && method === 'GET') return json(res, 200, { ok: true });
     if (path === '/api/chat/me' && method === 'GET') return json(res, 200, { user: { id: req.user.id, username: req.user.username, permissions: req.user.permissions, isAdmin: req.user.isAdmin } });
     if (path === '/api/chat/telegram/token') {
@@ -414,7 +420,7 @@ server.listen(port, host, () => console.log(`Starlight Chat is running at http:/
 let closing = false;
 function shutdown() {
   if (closing) return; closing = true;
-  libraryHealth.close(); maintenance.close(); sketches.close(); insightRunner.close(); insightScheduler.close();
+  libraryHealth.close(); maintenance.close(); sketches.close(); insightRunner.close(); insightScheduler.close(); newsRunner.close();
   for (const controller of active.values()) controller.abort();
   const closed = Promise.resolve(tts.close()).catch(() => {});
   server.close(() => { closed.finally(() => { stores.close(); insights.close(); authenticate.accounts.close(); process.exit(0); }); });

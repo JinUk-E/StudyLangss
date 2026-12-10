@@ -11,8 +11,13 @@ const params=new URLSearchParams(location.search);let topic=params.get('topic')|
 async function api(path,options={}){const r=await fetch('/api/chat/news'+path,{...options,headers:{'Content-Type':'application/json',...options.headers},cache:'no-store'});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||'소식을 불러오지 못했습니다.');return data;}
 const note=text=>{$('#notice').textContent=text;};
 const time=value=>new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'});
+const shortTime=value=>new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+const DAYS=['일','월','화','수','목','금','토'];
+let autoView=null,autoTimer=null,autoWasRunning=false;
+/** The server's own words about a topic's automatic news: off, resting, or the next check. */
+function autoNote(id){const t=autoView?.topics.find(x=>x.id===id);if(!t)return null;if(t.excluded)return '자동 소식 제외';if(!autoView.settings.enabled)return '자동 소식 꺼짐';if(!t.enabled)return '자동 소식 쉬는 중';return t.nextLabel?'다음 확인 '+t.nextLabel:'자동 소식 켜짐';}
 async function loadTopics(preferred=topic){
-  const {topics}=await api('/topics');topicItems=topics;
+  const {topics}=await api('/topics');topicItems=topics;try{autoView=await api('/auto');}catch{autoView=null;}
   for(const key of Object.keys(labels))delete labels[key];
   for(const item of topics)labels[item.id]=item.name;
   topic=Object.hasOwn(labels,preferred)?preferred:'jpop';
@@ -20,7 +25,7 @@ async function loadTopics(preferred=topic){
   for(const item of topics){
     const button=el('button');button.type='button';button.id='tab-'+item.id;button.dataset.topic=item.id;button.dataset.theme=item.theme||'';button.setAttribute('role','tab');button.setAttribute('aria-controls','news-panel');button.setAttribute('aria-selected',String(item.id===topic));button.tabIndex=item.id===topic?0:-1;
     const icon=el('span',(artwork[item.id]||['✦'])[0]);icon.className='topic-icon';icon.setAttribute('aria-hidden','true');
-    const label=el('span');label.append(el('strong',item.name),el('small',item.custom?(item.autoCollect?'매일 오전 7시 · 나의 관심 주제':'자동 수집 쉬는 중'):item.description));button.append(icon,label);tabs.append(button);
+    const label=el('span');label.append(el('strong',item.name),el('small',item.custom?(autoNote(item.id)||'나의 관심 주제'):(autoNote(item.id)&&item.id!=='jobs'?autoNote(item.id):item.description)));button.append(icon,label);tabs.append(button);
     const option=el('option',item.name);option.value=item.id;select.append(option);
   }
   select.value=Object.hasOwn(labels,oldPrompt)?oldPrompt:topic;deliveryPrompt();
@@ -39,7 +44,7 @@ $('#topic-form').onsubmit=async e=>{
   try{
     const result=await api('/topics'+(editingTopic?'/'+editingTopic.id:''),{method:editingTopic?'PATCH':'POST',body:JSON.stringify(value)});
     topic=result.topic.id;history.replaceState(null,'','?topic='+topic);$('#topic-dialog').close();
-    await loadTopics(topic);await refresh();note(value.autoCollect?'저장했어요. 다음 오전 7시 확인부터 새 소식을 찾아옵니다.':'저장했어요. 자동 수집은 쉬는 중입니다.');
+    await loadTopics(topic);await refresh();note(value.autoCollect?'저장했어요. 자동 소식이 켜져 있으면 다음 확인부터 새 소식을 찾아와요.':'저장했어요. 이 주제의 자동 소식은 쉬는 중이에요.');
   }catch(error){if($('#topic-dialog').open)$('#topic-form-notice').textContent=error.message;else note('주제는 저장됐지만 목록을 갱신하지 못했어요. 새로고침해 주세요.');}
   finally{topicSaving=false;$('#save-topic').disabled=false;$('#close-topic').disabled=false;}
 };
@@ -51,9 +56,9 @@ function deliveryPrompt(){const name=labels[$('#prompt-topic').value],key=$('#pr
 async function connection(){const c=await api('/connection');connected=c.enabled;$('#connection-state').textContent=c.oauthEnabled?'OAuth 연결이 활성화되어 있어요.':connected?'수동 키가 활성화되어 있어요. Codex 플러그인은 OAuth 인증으로 연결해 주세요.':'Codex에서 인증을 시작하고 별빛공방 로그인·승인을 완료해 주세요.';$('#issue-token').textContent='수동 키 발급·재발급';$('#revoke-token').hidden=!connected;$('#plugin-link').hidden=!c.pluginUrl;$('#plugin-pending').hidden=!!c.pluginUrl;if(c.pluginUrl)$('#plugin-link').href=c.pluginUrl;}
 async function openConnection(){$('#connection-dialog').showModal();$('#connection-notice').textContent='';await connection();}
 function clearToken(){$('#connection-token').value='';$('#token-box').hidden=true;}
-async function refresh(){const run=++generation;for(const b of document.querySelectorAll('[data-topic]')){const active=b.dataset.topic===topic;b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;}$('#news-panel').setAttribute('aria-labelledby','tab-'+topic);$('#topic-heading').textContent=labels[topic];const selected=topicItems.find(t=>t.id===topic);$('#edit-topic').hidden=!selected?.custom;$('#topic-description').textContent=selected?.custom?selected.query+' · '+(selected.autoCollect?'매일 오전 7시 확인':'자동 소식 받기 쉬는 중'):'';note('');$('#report-count').textContent='소식을 불러오고 있어요.';
+async function refresh(){const run=++generation;for(const b of document.querySelectorAll('[data-topic]')){const active=b.dataset.topic===topic;b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;}$('#news-panel').setAttribute('aria-labelledby','tab-'+topic);$('#topic-heading').textContent=labels[topic];const selected=topicItems.find(t=>t.id===topic);$('#edit-topic').hidden=!selected?.custom;$('#run-now').hidden=!selected||selected.id==='jobs';$('#topic-description').textContent=selected?.id==='jobs'?'채용 소식은 자동 소식에서 제외돼요.':[selected?.query,autoNote(topic)].filter(Boolean).join(' · ');note('');$('#report-count').textContent='소식을 불러오고 있어요.';
   try {const {reports}=await api('?topic='+topic);if(run!==generation)return;$('#reports').replaceChildren();$('#report-count').textContent=`보관된 리포트 ${reports.length}개${reports.length===100?' · 최근 100개 표시':''}`;
-    if(!reports.length){const empty=el('div');empty.className='empty-state';empty.append(el('h3','아직 도착한 소식이 없어요.'),el('p',selected?.custom?(selected.autoCollect?'다음 오전 7시 확인부터 이 주제의 새 소식을 찾아옵니다.':'자동 수집을 켜면 다음 오전 7시부터 새 소식을 확인합니다.'):'ChatGPT 예약 작업에 소식 배달을 연결하면 새 리포트가 이곳에 차곡차곡 쌓여요.'));const button=el('button',selected?.custom?'주제 설정':'ChatGPT 연결 안내');button.onclick=()=>selected?.custom?openTopicForm(true):openConnection().catch(e=>note(e.message));empty.append(button);$('#reports').append(empty);}
+    if(!reports.length){const empty=el('div');empty.className='empty-state';empty.append(el('h3','아직 도착한 소식이 없어요.'),el('p','자동 소식을 켜면 다음 확인부터 모아 와요.'));const button=el('button','자동 소식 열기');button.onclick=()=>openAuto().catch(e=>note(e.message));empty.append(button);$('#reports').append(empty);}
     for(const report of reports){
       const card=el('article');card.className='report-card';card.dataset.channel=report.topic;card.dataset.theme=topicItems.find(t=>t.id===report.topic)?.theme||'';
       const b=el('button');b.type='button';b.className='report-open';b.setAttribute('aria-label',report.title+' — 소식 열기');b.setAttribute('aria-haspopup','dialog');
@@ -89,9 +94,33 @@ for(const dialog of document.querySelectorAll('dialog')){
 }
 $('.topic-tabs').onclick=e=>{const b=e.target.closest('[data-topic]');if(!b)return;topic=b.dataset.topic;history.replaceState(null,'','?topic='+topic);refresh();};
 $('.topic-tabs').onkeydown=e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const keys=Object.keys(labels),index=keys.indexOf(topic);topic=e.key==='Home'?keys[0]:e.key==='End'?keys.at(-1):keys[(index+(e.key==='ArrowRight'?1:-1)+keys.length)%keys.length];$('#tab-'+topic).click();$('#tab-'+topic).focus();};
-$('#refresh-news').onclick=reloadNews;$('#close-report').onclick=()=>$('#report-dialog').close();$('#open-connection').onclick=()=>openConnection().catch(e=>note(e.message));$('#close-connection').onclick=()=>{clearToken();$('#connection-dialog').close();};$('#connection-dialog').addEventListener('cancel',clearToken);$('#connection-dialog').addEventListener('close',clearToken);
+$('#refresh-news').onclick=reloadNews;$('#close-report').onclick=()=>$('#report-dialog').close();$('#close-connection').onclick=()=>{clearToken();$('#connection-dialog').close();};$('#connection-dialog').addEventListener('cancel',clearToken);$('#connection-dialog').addEventListener('close',clearToken);
 $('#issue-token').onclick=async()=>{if(connected&&!confirm('새 키를 발급하면 기존 ChatGPT 연결 키가 즉시 만료됩니다. 재발급할까요?'))return;const b=$('#issue-token');b.disabled=true;try{clearToken();const {token}=await api('/connection/token',{method:'POST',body:'{}'});$('#connection-token').value=token;$('#token-box').hidden=false;await connection();$('#connection-notice').textContent='직접 구성한 클라이언트의 보안 인증 저장소에 등록하세요. 창을 닫으면 다시 표시되지 않습니다.';}catch(e){$('#connection-notice').textContent=e.message;}finally{b.disabled=false;}};
 $('#copy-token').onclick=async()=>{try{await navigator.clipboard.writeText($('#connection-token').value);$('#connection-notice').textContent='수동 키를 복사했어요. 대화·소스·로그에 붙여넣지 마세요.';}catch{$('#connection-token').select();$('#connection-notice').textContent='선택한 키를 직접 복사해 주세요.';}};
 $('#revoke-token').onclick=async()=>{if(!confirm('모든 기기의 소식 전달 연결을 해제할까요? 기존 리포트는 보관됩니다.'))return;try{await api('/connection/token',{method:'DELETE'});clearToken();await connection();$('#connection-notice').textContent='모든 소식 연결을 해제했어요.';}catch(e){$('#connection-notice').textContent=e.message;}};
 $('#prompt-topic').onchange=deliveryPrompt;$('#copy-prompt').onclick=async()=>{try{await navigator.clipboard.writeText($('#delivery-prompt').textContent);$('#connection-notice').textContent='전달 지시를 복사했어요. 기존 예약 작업에 추가해 주세요.';}catch{$('#connection-notice').textContent='전달 지시를 선택해 직접 복사해 주세요.';}};
+function renderAuto(view){
+  autoView=view;$('#auto-enabled').checked=view.settings.enabled;$('#auto-time').value=view.settings.time;
+  const body=$('#auto-table tbody');body.replaceChildren();
+  for(const t of view.topics){
+    const row=el('tr'),name=el('th',t.name);name.scope='row';
+    const on=el('td'),box=el('input');box.type='checkbox';box.checked=t.enabled;box.disabled=t.excluded;box.setAttribute('aria-label',t.name+' 자동 소식 켜기');box.onchange=()=>saveAutoTopic(t.id,{enabled:box.checked});on.append(box);
+    const days=el('td');days.className='auto-days';
+    DAYS.forEach((d,i)=>{const label=el('label'),input=el('input');input.type='checkbox';input.checked=t.days.includes(i);input.disabled=t.excluded;input.onchange=()=>saveAutoTopic(t.id,{days:[...days.querySelectorAll('input')].flatMap((x,n)=>x.checked?[n]:[])});label.append(input,el('span',d));days.append(label);});
+    const last=el('td',t.last?`${t.last.stateText}${t.last.reasonText?' · '+t.last.reasonText:''}· ${shortTime(t.last.startedAt)}${t.last.manual?' (수동)':''}`:'기록 없음');
+    const next=el('td',t.excluded?'제외':t.nextLabel||'-');
+    const act=el('td'),run=el('button','지금 확인');run.type='button';run.disabled=t.excluded||view.running;run.onclick=()=>runNow(t.id);act.append(t.excluded?'':run);
+    row.append(name,on,days,last,next,act);body.append(row);
+  }
+  $('#auto-usage').textContent=`오늘 ${view.usedToday}/${view.perDay}회 확인${view.running?' · 지금 확인 중이에요':''}`;
+}
+async function loadAuto(){const view=await api('/auto');const finished=autoWasRunning&&!view.running;autoWasRunning=view.running;renderAuto(view);if(finished)await refresh();return view;}
+async function openAuto(){$('#auto-notice').textContent='';$('#auto-dialog').showModal();await loadAuto();clearInterval(autoTimer);autoTimer=setInterval(()=>loadAuto().catch(()=>{}),5000);}
+function closeAuto(){clearInterval(autoTimer);$('#auto-dialog').close();}
+async function saveAutoTopic(id,patch){try{renderAuto(await api('/auto/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify(patch)}));$('#auto-notice').textContent='저장했어요.';await loadTopics(topic);}catch(e){$('#auto-notice').textContent=e.message;await loadAuto().catch(()=>{});}}
+async function runNow(id){$('#auto-notice').textContent='';try{await api('/auto/'+encodeURIComponent(id)+'/run',{method:'POST',body:'{}'});note('확인을 시작했어요. 몇 분 걸릴 수 있어요. 새 소식이 있으면 카드가 생겨요.');$('#auto-notice').textContent='확인을 시작했어요.';autoWasRunning=true;if($('#auto-dialog').open)await loadAuto();else{clearInterval(autoTimer);autoTimer=setInterval(()=>loadAuto().then(v=>{if(!v.running){clearInterval(autoTimer);return reloadNews();}}).catch(()=>{}),5000);}}catch(e){$('#auto-notice').textContent=e.message;note(e.message);}}
+$('#open-auto').onclick=()=>openAuto().catch(e=>note(e.message));$('#close-auto').onclick=closeAuto;$('#auto-dialog').addEventListener('close',()=>clearInterval(autoTimer));
+$('#run-now').onclick=()=>runNow(topic);
+$('#save-auto').onclick=async()=>{try{renderAuto(await api('/auto',{method:'PUT',body:JSON.stringify({enabled:$('#auto-enabled').checked,time:$('#auto-time').value})}));$('#auto-notice').textContent='저장했어요.';await loadTopics(topic);}catch(e){$('#auto-notice').textContent=e.message;}};
+$('#open-connection').onclick=()=>{closeAuto();openConnection().catch(e=>note(e.message));};
 await reloadNews();if(params.get('report'))openReport(params.get('report')).catch(e=>note(e.message));if(params.get('connect')==='1')openConnection().catch(e=>note(e.message));setInterval(()=>{if(!document.hidden&&!document.querySelector('dialog[open]'))reloadNews();},60000);window.addEventListener('pagehide',clearToken);
