@@ -5,6 +5,7 @@ const date = v => v ? new Date(v).toLocaleDateString('ko-KR', { timeZone: 'Asia/
 const id = /^\/insights\/([a-f0-9-]{36})\/?$/.exec(location.pathname)?.[1];
 let tag = new URLSearchParams(location.search).get('tag') || '', cursor = null, seen = new Set();
 
+const rendered = document.querySelector('main[data-ssr]')?.dataset.ssr;   // the server already drew this page: a post, the list or a guide page
 async function detail() {
   $('#list-view').hidden = true; $('#detail-view').hidden = false;
   const r = await fetch('/api/portfolio/insights/public/' + id, { cache: 'no-store' });
@@ -31,4 +32,6 @@ async function list(more = false) {
   cursor = data.nextCursor; $('#more').hidden = !cursor; $('#empty').hidden = $('#cards').children.length > 0;
 }
 $('#more').onclick = () => list(true);
-(id ? detail() : list()).catch(() => { $('#status').textContent = '불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.'; });
+// A drawn post or guide page needs nothing more. A drawn list lists public posts only, so a signed-in account gets the full list (members-only posts too) from the API.
+const signedIn = () => fetch('/api/portfolio/session', { credentials: 'same-origin', cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(data => Boolean(data?.user)).catch(() => false);
+(rendered === 'post' || rendered === 'guide' ? Promise.resolve() : rendered === 'list' ? signedIn().then(yes => { if (!yes) return; $('#tags').replaceChildren(); $('#pager')?.remove(); return list(); }) : id ? detail() : list()).catch(() => { $('#status').textContent = '불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.'; });

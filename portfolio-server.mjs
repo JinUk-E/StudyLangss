@@ -1,6 +1,7 @@
 import './lib/network-defaults.mjs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadAuth } from './lib/auth.mjs';
@@ -18,6 +19,8 @@ import { webGameForSlug } from './content/web-games.mjs';
 import { createPublicRepositoryFilter } from './lib/public-repository-links.mjs';
 import { createInsightsReader } from './lib/insights-store.mjs';
 import { rssXml, sitemapXml, robotsTxt, insightsHead, applyInsightsHead } from './lib/insight-feed.mjs';
+import { adsConfig, adsTxt, cspWithAds, adsHead } from './lib/insight-ads.mjs';
+import { PAGE_SIZE, GUIDE_PAGES, postMain, listMain, guideMain, jsonLdScript, replaceMain, withFooter } from './lib/insight-pages.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const runtimeHealth = await createRuntimeHealth(root, 'portfolio');
@@ -31,6 +34,10 @@ const publicLinks = createPublicRepositoryFilter();
 const insights = createInsightsReader(resolve(process.env.INSIGHTS_DB || resolve(root, 'data/insights/insights.sqlite')));
 // Public address used in feeds, the sitemap and canonical links (only this server builds them; override with SITE_ORIGIN).
 const siteOrigin = (() => { const value = process.env.SITE_ORIGIN || 'https://starlightforge.duckdns.org'; try { const url = new URL(value); return url.protocol === 'https:' ? url.origin : 'https://starlightforge.duckdns.org'; } catch { return 'https://starlightforge.duckdns.org'; } })();
+// Ad slots, ads.txt and the contact line of the guide pages: all from the environment, all off or empty by default (spec §11.2).
+const ads = adsConfig(), adsTxtText = adsTxt(), siteContact = String(process.env.SITE_CONTACT || '').trim().slice(0, 200);
+const defaultCsp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const bootId = Date.now().toString(36);   // a restart (new code) changes every page ETag
 const publicData = () => publicLinks({ profile: store.profile(), projects: store.projects().filter(p => p.published) });
 const push = await createPushService({ ...pushPaths(root), isAccountActive: id => authenticate.accounts.isActive(id) });
 const json = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
@@ -43,10 +50,34 @@ const files = new Map([
   ['/site/assets/starlight-glass-star.png', ['assets/starlight-glass-star.png', 'image/png']],
   ['/site/admin.js', ['admin.js', 'text/javascript']], ['/admin/', ['admin.html', 'text/html']],
   ['/portfolio/', ['index.html', 'text/html']], ['/resume/', ['resume.html', 'text/html']], ['/site/resume.js', ['resume.js', 'text/javascript']], ['/site/editorial.css', ['editorial.css', 'text/css']],
-  ['/insights/', ['insights.html', 'text/html']], ['/site/insights.js', ['insights.js', 'text/javascript']], ['/site/insights.css', ['insights.css', 'text/css']],
+  ['/insights/', ['insights.html', 'text/html']], ...Object.values(GUIDE_PAGES).flatMap(g => [[g.path, ['insights.html', 'text/html']], [`${g.path}/`, ['insights.html', 'text/html']]]), ['/site/insights.js', ['insights.js', 'text/javascript']], ['/site/insights.css', ['insights.css', 'text/css']],
   ['/accounts/', ['../accounts/index.html', 'text/html']], ['/accounts/app.js', ['../accounts/app.js', 'text/javascript']], ['/accounts/styles.css', ['../accounts/styles.css', 'text/css']],
   ['/admin/system/', ['../updates/index.html', 'text/html']], ['/admin/system/app.js', ['../updates/app.js', 'text/javascript']], ['/admin/system/styles.css', ['../updates/styles.css', 'text/css']], ['/admin/system/guide.html', ['../../docs/updates/guide.html', 'text/html']]
 ]);
+if (ads) files.set('/site/insight-ads.js', ['insight-ads.js', 'text/javascript']);
+/** The static board page, or a server-rendered one (public post, list, guide pages). Anything else (unknown, members-only) stays the static page with noindex. */
+function insightsPage(req, path, template, indexing) {
+  const query = new URL(req.url, 'http://localhost').searchParams, id = /^\/insights\/([a-f0-9-]{36})\/?$/.exec(path)?.[1], guide = Object.entries(GUIDE_PAGES).find(([, g]) => path === g.path || path === `${g.path}/`)?.[0];
+  const adsKey = ads ? `${ads.client}|${ads.top}|${ads.bottom}` : '-', tag = (query.get('tag') || '').slice(0, 20) || null;
+  const done = (key, cache, build) => ({ etag: `"${createHash('sha1').update(`${bootId}|${indexing}|${key}`).digest('hex').slice(0, 24)}"`, cache, build });
+  if (id) {
+    const post = insights.getPublic(id);
+    if (!post || post.restricted) return { html: withFooter(applyInsightsHead(template, insightsHead({ origin: siteOrigin, post: null, indexing }))) };
+    return done(`post|${id}|${post.updatedAt}|${adsKey}`, 'public, max-age=300', () => {
+      const head = insightsHead({ origin: siteOrigin, post: { id, title: post.title, summary: post.summary }, indexing });
+      head.tags += jsonLdScript({ origin: siteOrigin, post }) + adsHead(ads);
+      return { html: replaceMain(applyInsightsHead(template, head), postMain({ post, ads })), csp: ads ? cspWithAds(defaultCsp) : null };
+    });
+  }
+  if (guide) return done(`guide|${guide}|${siteContact}|${Boolean(ads)}`, 'public, max-age=600', () => ({ html: replaceMain(applyInsightsHead(template, insightsHead({ origin: siteOrigin, post: 'none', indexing, page: GUIDE_PAGES[guide] })), guideMain(guide, { contact: siteContact, adsOn: Boolean(ads) })) }));
+  const requested = /^\d{1,5}$/.test(query.get('page') || '') ? Number(query.get('page')) : 1, { items, total } = insights.listPage({ page: requested, perPage: PAGE_SIZE, tag });
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE)), listing = createHash('sha1').update(JSON.stringify(items)).digest('hex');
+  return done(`list|${requested}|${tag}|${total}|${listing}`, 'public, max-age=60', () => {
+    const head = insightsHead({ origin: siteOrigin, post: 'none', indexing, page: requested > 1 ? { path: `/insights/?page=${requested}`, title: `인사이트 ${requested}쪽`, description: '스텔라가 자료를 찾아 쓰고, 운영자가 확인한 글이에요.' } : null });
+    if (tag || requested > pages) head.robots = '<meta name="robots" content="noindex,follow">';
+    return { html: replaceMain(applyInsightsHead(template, head), listMain({ items, page: requested, pages, tag })) };
+  });
+}
 async function bytes(req, limit) {
   let size = 0; const chunks = [];
   for await (const chunk of req) { size += chunk.length; assert(size <= limit, '파일 또는 요청이 너무 큽니다.', 413); chunks.push(chunk); }
@@ -69,7 +100,7 @@ function sameOrigin(req) {
 const server = createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', defaultCsp);
   try {
     if (runtimeHealth(req, res)) return;
     if (await servePwaAsset(req, res, root)) return;
@@ -84,7 +115,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': `${rss ? 'application/rss+xml' : 'application/xml'}; charset=utf-8` }); return res.end(method === 'HEAD' ? undefined : body);
     }
     if (read && ['/portfolio', '/resume', '/insights'].includes(path)) { res.writeHead(302, { Location: `${path}/` }); return res.end(); }
-    if (read && ['/shared/shell.css', '/shared/shell.js', '/shared/insight-blocks.js'].includes(path)) {
+    if (read && ['/shared/shell.css', '/shared/shell.js', '/shared/insight-blocks.js', '/shared/insight-html.js'].includes(path)) {
       const content = await readFile(resolve(root, 'public', path.slice(1)));
       res.writeHead(200, { 'Content-Type': path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8' }); return res.end(method === 'HEAD' ? undefined : content);
     }
@@ -102,6 +133,7 @@ const server = createServer(async (req, res) => {
       assert(!found.restricted, '로그인한 계정에게만 공개된 글이에요.', 401);
       return json(res, 200, { post: found });
     }
+    if (path === '/ads.txt' && read && adsTxtText) { res.setHeader('Cache-Control', 'public, max-age=3600'); res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(method === 'HEAD' ? undefined : adsTxtText); }
     if (path === '/robots.txt' && read) { res.setHeader('Cache-Control', 'public, max-age=600'); res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end(method === 'HEAD' ? undefined : robotsTxt({ origin: siteOrigin, indexing })); }
     if (path.startsWith('/media/') && read) {
       const image = store.image(path); assert(image, '이미지를 찾을 수 없습니다.', 404);
@@ -187,9 +219,15 @@ const server = createServer(async (req, res) => {
     if (path === '/admin' && read) { res.writeHead(302, { Location: '/admin/' }); return res.end(); }
     if (asset && read) {
       let content = await readFile(resolve(root, 'public/site', asset[0]));
-      if (asset[0] === 'insights.html') {   // head tags for search and sharing; a post that is unknown or members-only gets noindex
-        const id = /^\/insights\/([a-f0-9-]{36})\/?$/.exec(path)?.[1], found = id ? insights.getPublic(id) : 'none';
-        content = applyInsightsHead(content.toString('utf8'), insightsHead({ origin: siteOrigin, post: found && !found.restricted ? (id ? { id, title: found.title, summary: found.summary } : 'none') : null, indexing }));
+      if (asset[0] === 'insights.html') {   // public posts, the list and the guide pages are rendered here; an unknown or members-only post stays the static page with noindex
+        const page = insightsPage(req, path, content.toString('utf8'), indexing);
+        if (page.build) {
+          if (String(req.headers['if-none-match'] || '').split(',').some(tag => tag.trim().replace(/^W\//, '') === page.etag)) { res.setHeader('ETag', page.etag); res.setHeader('Cache-Control', page.cache); res.writeHead(304); return res.end(); }
+          const built = page.build();
+          res.setHeader('ETag', page.etag); res.setHeader('Cache-Control', page.cache); if (built.csp) res.setHeader('Content-Security-Policy', built.csp);
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(method === 'HEAD' ? undefined : built.html);
+        }
+        content = page.html;
       }
       if (path === '/admin/system/guide.html') res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
       res.writeHead(200, { 'Content-Type': asset[1].startsWith('image/') ? asset[1] : `${asset[1]}; charset=utf-8` }); return res.end(method === 'HEAD' ? undefined : content);

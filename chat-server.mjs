@@ -98,7 +98,7 @@ const staticFiles = new Map([
   ['/chat/library.js', ['library.js', 'text/javascript']],
   ['/chat/news/', ['news/index.html', 'text/html']], ['/chat/news/app.js', ['news/app.js', 'text/javascript']], ['/chat/news/styles.css', ['news/styles.css', 'text/css']], ['/chat/news/report-format.js', ['news/report-format.js', 'text/javascript']],
   ['/chat/insights/', ['insights/index.html', 'text/html']], ['/chat/insights/app.js', ['insights/app.js', 'text/javascript']], ['/chat/insights/styles.css', ['insights/styles.css', 'text/css']],
-  ['/shared/insight-blocks.js', ['../shared/insight-blocks.js', 'text/javascript']],
+  ['/shared/insight-blocks.js', ['../shared/insight-blocks.js', 'text/javascript']], ['/shared/insight-html.js', ['../shared/insight-html.js', 'text/javascript']],
   ['/shared/shell.js', ['../shared/shell.js', 'text/javascript']], ['/shared/shell.css', ['../shared/shell.css', 'text/css']]
 ]);
 
@@ -239,7 +239,7 @@ const server = createServer(async (req, res) => {
     }
     if (!await authenticate(req, res)) return;
     sameOrigin(req);
-    const sharedAsset = ['/shared/shell.js', '/shared/shell.css', '/shared/insight-blocks.js'].includes(path) && ['GET', 'HEAD'].includes(method);
+    const sharedAsset = ['/shared/shell.js', '/shared/shell.css', '/shared/insight-blocks.js', '/shared/insight-html.js'].includes(path) && ['GET', 'HEAD'].includes(method);
     if (!sharedAsset && !requireAccess(req, res, 'chat')) return;
     if(path.startsWith('/chat/insights')||path.startsWith('/api/chat/insights'))assert(req.user.id==='owner','인사이트 관리는 소유자 전용입니다.',403);
     if(path==='/chat/insights'&&['GET','HEAD'].includes(method)){res.writeHead(302,{Location:'/chat/insights/'});return res.end();}
