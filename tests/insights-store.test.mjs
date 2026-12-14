@@ -231,3 +231,19 @@ test('adding the report columns backfills old stopped jobs except those that sto
     second.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('search output: pure feed functions escape everything, the reader lists public posts only, and the switch defaults off', async () => {
+  const { rssXml, sitemapXml, robotsTxt, insightsHead, applyInsightsHead, escapeXml } = await import('../lib/insight-feed.mjs');
+  assert.equal(escapeXml('a&b<c>"d\'e\x00\x1f'), 'a&amp;b&lt;c&gt;&quot;d&#39;e');
+  const origin = 'https://site.example', items = [{ id: 'i1', title: '<제목>', summary: 'a & b', publishedAt: '2026-12-01T03:00:00.000Z' }];
+  const rss = rssXml({ origin, items }); assert.ok(rss.includes('<title>&lt;제목&gt;</title>') && rss.includes('<pubDate>Tue, 01 Dec 2026 03:00:00 GMT</pubDate>') && rss.includes('<atom:link href="https://site.example/insights/rss.xml"'));
+  assert.equal(rssXml({ origin, items: [] }).includes('<item>'), false);
+  assert.ok(sitemapXml({ origin, posts: items }).includes('<loc>https://site.example/insights/i1</loc><lastmod>2026-12-01</lastmod>'));
+  assert.equal(robotsTxt({ origin, indexing: false }), 'User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /chat\nDisallow: /insights\nDisallow: /study\n');   // byte for byte the old file
+  assert.ok(robotsTxt({ origin, indexing: true }).endsWith('Sitemap: https://site.example/insights/sitemap.xml\n'));
+  const page = applyInsightsHead('<html><head><meta name="robots" content="noindex,nofollow"><title>x</title></head></html>', insightsHead({ origin, post: { id: 'i1', title: '"><script>', summary: 's' }, indexing: false }));
+  assert.ok(!page.includes('<script>') && page.includes('content="noindex,nofollow"') && page.includes('rel="canonical" href="https://site.example/insights/i1"'));
+  const reader = createInsightsReader(join(dir, 'nothing.sqlite')); assert.deepEqual(reader.feed(), []); assert.equal(reader.indexAllowed(), false);
+  assert.equal(store.getSchedule().indexAllowed, false);
+  assert.equal(store.setSchedule({ indexAllowed: true }).indexAllowed, true); assert.throws(() => store.setSchedule({ indexAllowed: 'yes' }), e => e.status === 400);
+});

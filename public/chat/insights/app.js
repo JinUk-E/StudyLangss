@@ -58,15 +58,17 @@ function scheduleCard(schedule) {
   const days = el('div', undefined, 'ins-row'), boxes = DAYS.map((name, d) => { const b = Object.assign(el('input'), { type: 'checkbox', checked: schedule.days.includes(d) }), label = el('label', undefined, 'ins-day'); label.append(b, document.createTextNode(name)); days.append(label); return b; });
   const limit = el('select'); for (const n of [1, 2, 3]) limit.append(Object.assign(el('option', `${n}편`), { value: String(n), selected: n === schedule.perDay }));
   const auto = Object.assign(el('input'), { type: 'checkbox', checked: schedule.autoRegister });
+  const index = Object.assign(el('input'), { type: 'checkbox', checked: schedule.indexAllowed }), indexLabel = el('label', undefined, 'ins-day');
+  indexLabel.append(index, document.createTextNode('검색 엔진 색인 허용 (기본 꺼짐)'));
   const save = el('button', '저장', 'primary'), onLabel = el('label', undefined, 'ins-day'), autoLabel = el('label', undefined, 'ins-day');
   onLabel.append(on, document.createTextNode('자동 실행 켜기')); autoLabel.append(auto, document.createTextNode('스텔라가 제안한 새 주제를 자동으로 등록'));
   save.onclick = () => guarded(save, async () => {
     const picked = boxes.flatMap((b, d) => b.checked ? [d] : []), times = clocks.map(c => c.value).filter(Boolean);
     if (picked.length < 1) throw Error('요일을 하나 이상 고르세요.');
-    await api('/schedule', { method: 'PUT', body: JSON.stringify({ enabled: on.checked, days: picked, times, perDay: Number(limit.value), autoRegister: auto.checked }) }); await show();
+    await api('/schedule', { method: 'PUT', body: JSON.stringify({ enabled: on.checked, days: picked, times, perDay: Number(limit.value), autoRegister: auto.checked, indexAllowed: index.checked }) }); await show();
   });
   const times = el('div', undefined, 'ins-row'); times.append(...clocks);
-  card.append(el('h3', '자동 실행'), onLabel, el('label', '요일'), days, el('label', '시각 (한국 시간, 하루 최대 3번, 90분 이상 띄우기)'), times, el('label', '하루 글 한도 (자동·수동 합쳐서)'), limit, el('p'), autoLabel, el('p', '켜 두면 글이 끝난 뒤 스텔라가 뽑은 새 주제가 바로 «켜짐»으로 등록돼요(켜진 주제 20개까지, 하루 2개까지). 싫은 주제는 아래에서 끄거나 지우세요. 끄면 예전처럼 텔레그램 버튼으로 물어요.', 'muted'), el('p'), save,
+  card.append(el('h3', '자동 실행'), onLabel, el('label', '요일'), days, el('label', '시각 (한국 시간, 하루 최대 3번, 90분 이상 띄우기)'), times, el('label', '하루 글 한도 (자동·수동 합쳐서)'), limit, el('p'), autoLabel, el('p', '켜 두면 글이 끝난 뒤 스텔라가 뽑은 새 주제가 바로 «켜짐»으로 등록돼요(켜진 주제 20개까지, 하루 2개까지). 싫은 주제는 아래에서 끄거나 지우세요. 끄면 예전처럼 텔레그램 버튼으로 물어요.', 'muted'), el('p'), indexLabel, el('p', '켜면 /insights/ 의 robots 규칙과 메타 태그가 검색 허용으로 바뀌고, 사이트맵 주소(/insights/sitemap.xml)가 robots.txt에 실려요. 꺼져 있어도 RSS(/insights/rss.xml)와 사이트맵 파일은 열려 있어요.', 'muted'), el('p'), save,
     el('p', schedule.enabled ? `다음 실행: ${slotText(schedule.next)}${schedule.nextTopic ? ` · 주제 «${schedule.nextTopic}»` : ' · 켜진 주제가 없어요'}` : '꺼져 있어요. 켜기 전에는 아무것도 돌지 않아요.', 'muted'), el('p', `마지막: ${lastText(schedule)}`, 'muted'));
   return card;
 }

@@ -17,6 +17,7 @@ import { sendError } from './lib/error-response.mjs';
 import { webGameForSlug } from './content/web-games.mjs';
 import { createPublicRepositoryFilter } from './lib/public-repository-links.mjs';
 import { createInsightsReader } from './lib/insights-store.mjs';
+import { rssXml, sitemapXml, robotsTxt, insightsHead, applyInsightsHead } from './lib/insight-feed.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const runtimeHealth = await createRuntimeHealth(root, 'portfolio');
@@ -28,6 +29,8 @@ const store = createPortfolioStore(resolve(process.env.PORTFOLIO_DATA_DIR || res
 const publicLinks = createPublicRepositoryFilter();
 // Read-only view of the insight board; the chat server is the only writer.
 const insights = createInsightsReader(resolve(process.env.INSIGHTS_DB || resolve(root, 'data/insights/insights.sqlite')));
+// Public address used in feeds, the sitemap and canonical links (only this server builds them; override with SITE_ORIGIN).
+const siteOrigin = (() => { const value = process.env.SITE_ORIGIN || 'https://starlightforge.duckdns.org'; try { const url = new URL(value); return url.protocol === 'https:' ? url.origin : 'https://starlightforge.duckdns.org'; } catch { return 'https://starlightforge.duckdns.org'; } })();
 const publicData = () => publicLinks({ profile: store.profile(), projects: store.projects().filter(p => p.published) });
 const push = await createPushService({ ...pushPaths(root), isAccountActive: id => authenticate.accounts.isActive(id) });
 const json = (res, status, value) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); };
@@ -72,7 +75,14 @@ const server = createServer(async (req, res) => {
     if (await servePwaAsset(req, res, root)) return;
     const path = new URL(req.url, 'http://localhost').pathname, method = req.method;
     const read = ['GET', 'HEAD'].includes(method);
-    if (path.startsWith('/insights') || path.startsWith('/api/portfolio/insights')) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    // Indexing stays off until the owner turns the switch on in the insight settings; the API is never indexed.
+    const indexing = (path.startsWith('/insights') || path === '/robots.txt') && insights.indexAllowed();
+    if (path.startsWith('/api/portfolio/insights') || (path.startsWith('/insights') && !indexing)) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (read && ['/insights/rss.xml', '/insights/sitemap.xml'].includes(path)) {
+      const rss = path.endsWith('rss.xml'), body = rss ? rssXml({ origin: siteOrigin, items: insights.feed(30) }) : sitemapXml({ origin: siteOrigin, posts: insights.feed(5000) });
+      res.setHeader('Cache-Control', 'public, max-age=600');
+      res.writeHead(200, { 'Content-Type': `${rss ? 'application/rss+xml' : 'application/xml'}; charset=utf-8` }); return res.end(method === 'HEAD' ? undefined : body);
+    }
     if (read && ['/portfolio', '/resume', '/insights'].includes(path)) { res.writeHead(302, { Location: `${path}/` }); return res.end(); }
     if (read && ['/shared/shell.css', '/shared/shell.js', '/shared/insight-blocks.js'].includes(path)) {
       const content = await readFile(resolve(root, 'public', path.slice(1)));
@@ -92,7 +102,7 @@ const server = createServer(async (req, res) => {
       assert(!found.restricted, '로그인한 계정에게만 공개된 글이에요.', 401);
       return json(res, 200, { post: found });
     }
-    if (path === '/robots.txt' && read) { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end(method === 'HEAD' ? undefined : 'User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /chat\nDisallow: /insights\nDisallow: /study\n'); }
+    if (path === '/robots.txt' && read) { res.setHeader('Cache-Control', 'public, max-age=600'); res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end(method === 'HEAD' ? undefined : robotsTxt({ origin: siteOrigin, indexing })); }
     if (path.startsWith('/media/') && read) {
       const image = store.image(path); assert(image, '이미지를 찾을 수 없습니다.', 404);
       if (!store.publicImage(path)) {
@@ -176,7 +186,11 @@ const server = createServer(async (req, res) => {
     }
     if (path === '/admin' && read) { res.writeHead(302, { Location: '/admin/' }); return res.end(); }
     if (asset && read) {
-      const content = await readFile(resolve(root, 'public/site', asset[0]));
+      let content = await readFile(resolve(root, 'public/site', asset[0]));
+      if (asset[0] === 'insights.html') {   // head tags for search and sharing; a post that is unknown or members-only gets noindex
+        const id = /^\/insights\/([a-f0-9-]{36})\/?$/.exec(path)?.[1], found = id ? insights.getPublic(id) : 'none';
+        content = applyInsightsHead(content.toString('utf8'), insightsHead({ origin: siteOrigin, post: found && !found.restricted ? (id ? { id, title: found.title, summary: found.summary } : 'none') : null, indexing }));
+      }
       if (path === '/admin/system/guide.html') res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
       res.writeHead(200, { 'Content-Type': asset[1].startsWith('image/') ? asset[1] : `${asset[1]}; charset=utf-8` }); return res.end(method === 'HEAD' ? undefined : content);
     }

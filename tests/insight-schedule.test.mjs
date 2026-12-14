@@ -85,7 +85,7 @@ const enable = () => store.setSchedule({ enabled: true, ...base });
 const jobsOf = trigger => store.listJobs().filter(j => j.trigger === trigger);
 
 test('settings: off by default, one row, one or two weekdays, HH:MM; turning on marks the latest slot as handled', () => {
-  assert.deepEqual(store.getSchedule(), { enabled: false, days: [0, 1, 2, 3, 4, 5, 6], times: ['09:00', '14:00', '20:00'], time: '09:00', perDay: 3, autoRegister: true, lastSlot: null, lastOutcome: null, lastAt: null });
+  assert.deepEqual(store.getSchedule(), { enabled: false, days: [0, 1, 2, 3, 4, 5, 6], times: ['09:00', '14:00', '20:00'], time: '09:00', perDay: 3, autoRegister: true, indexAllowed: false, lastSlot: null, lastOutcome: null, lastAt: null });
   for (const bad of [{ days: [] }, { days: [1, 2, 3, 4, 5, 6, 0, 1] }, { times: ['09:00', '10:00'] }, { times: ['09:00', '14:00', '20:00', '23:00'] }, { times: ['09:00', '09:00'] }, { times: [] }, { perDay: 4 }, { perDay: 0 }, { autoRegister: 'yes' }, { days: [1, 1] }, { days: [7] }, { days: [1.5] }, { time: '3:30' }, { time: '24:00' }, { enabled: 'yes' }]) assert.throws(() => store.setSchedule({ enabled: true, ...base, ...bad }), e => e.status === 400, JSON.stringify(bad));
   now = Date.parse(THU) + 60000;
   const saved = store.setSchedule({ enabled: true, days: [4, 1], time: '03:30' });

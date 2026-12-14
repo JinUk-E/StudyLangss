@@ -168,3 +168,28 @@ test('public pages are served with noindex and the owner can edit, take down and
   const nullOrigin = await fetch(chat.base + '/api/chat/insights/webhook/sync', { method: 'POST', headers: { ...auth('owner'), 'Content-Type': 'application/json', Origin: 'null' }, body: '{}' });
   assert.equal(nullOrigin.status, 403);
 });
+
+test('RSS, sitemap, robots and head tags: public posts only, escaped, cached, closed to search until the switch is on', async () => {
+  const mine = publish({ title: 'A&B <글> "따옴표"' }), hidden = publish({ title: '로그인 전용', visibility: 'members' }), waiting = publish({ title: '대기 중', keep: true });
+  const text = async path => (await call(portfolio, null, path)).text();
+  // switch off (default): robots closed, noindex on pages, but the files exist
+  assert.match(await text('/robots.txt'), /Disallow: \/insights/); assert.doesNotMatch(await text('/robots.txt'), /Sitemap/);
+  const off = await call(portfolio, null, `/insights/${mine.id}`); assert.equal(off.headers.get('x-robots-tag'), 'noindex, nofollow');
+  const offHtml = await off.text(); assert.match(offHtml, /<meta name="robots" content="noindex,nofollow">/); assert.match(offHtml, new RegExp(`<link rel="canonical" href="https://starlightforge.duckdns.org/insights/${mine.id}">`));
+  assert.match(offHtml, /<title>A&amp;B &lt;글&gt; &quot;따옴표&quot; · 별빛공방<\/title>/); assert.ok(!offHtml.includes('<글>'));
+  const rss = await call(portfolio, null, '/insights/rss.xml'), rssText = await rss.text();
+  assert.match(rss.headers.get('content-type'), /application\/rss\+xml; charset=utf-8/); assert.equal(rss.headers.get('cache-control'), 'public, max-age=600');
+  assert.ok(rssText.includes('A&amp;B &lt;글&gt; &quot;따옴표&quot;') && rssText.includes(`https://starlightforge.duckdns.org/insights/${mine.id}`));
+  assert.ok(!rssText.includes('로그인 전용') && !rssText.includes('대기 중') && !rssText.includes('alert(1)') && !rssText.includes('본문이에요'), 'members-only, waiting posts and bodies stay out');
+  const map = await call(portfolio, null, '/insights/sitemap.xml'), mapText = await map.text();
+  assert.match(map.headers.get('content-type'), /application\/xml/); assert.ok(mapText.includes(`/insights/${mine.id}</loc>`) && mapText.includes('/insights/</loc>')); assert.ok(!mapText.includes(hidden.id) && !mapText.includes(waiting.id));
+  // an unknown post and a members-only post never get indexable tags, even with the switch on
+  store.setSchedule({ indexAllowed: true });
+  const on = await call(portfolio, null, `/insights/${mine.id}`); assert.equal(on.headers.get('x-robots-tag'), null); assert.match(await on.text(), /<meta name="robots" content="index,follow">/);
+  assert.equal((await call(portfolio, null, '/api/portfolio/insights/public')).headers.get('x-robots-tag'), 'noindex, nofollow');
+  const robots = await text('/robots.txt'); assert.match(robots, /Allow: \/insights/); assert.match(robots, /Sitemap: https:\/\/starlightforge\.duckdns\.org\/insights\/sitemap\.xml/); assert.match(robots, /Disallow: \/api\//);
+  const members = await (await call(portfolio, null, `/insights/${hidden.id}`)).text(), unknown = await (await call(portfolio, null, '/insights/00000000-0000-0000-0000-000000000000')).text();
+  for (const html of [members, unknown]) { assert.match(html, /noindex,nofollow/); assert.doesNotMatch(html, /rel="canonical"|로그인 전용/); }
+  assert.match(await text('/insights/'), /<meta name="robots" content="index,follow">/);
+  store.setSchedule({ indexAllowed: false }); assert.match(await text('/robots.txt'), /Disallow: \/insights/);
+});

@@ -127,6 +127,19 @@ HTTPS 443만, 자격 증명 URL·IP 리터럴 호스트 거부. DNS 결과와 �
 | `/api/chat/insights/{topics,jobs,posts,blocklist,webhook,schedule,suggestions}` 아래 | 3211 | 소유자(403) |
 | `/chat/insights/` · `/chat/insights/<id>` | 3211 | 소유자 |
 
+### 11.1 RSS·사이트맵·색인 스위치 (2026-12-14)
+
+포트폴리오 서버(읽기 전용)가 만든다(`lib/insight-feed.mjs`, 순수). 공개 주소는 `SITE_ORIGIN`(https만, 기본 `https://starlightforge.duckdns.org`)이다.
+
+| 경로 | 내용 |
+|---|---|
+| `GET /insights/rss.xml` | 최근 30편(공개 범위 `public`만). 제목·요약·주소·공개일만, 본문 전문 없음. `Cache-Control: public, max-age=600` |
+| `GET /insights/sitemap.xml` | 목록과 공개 글 전부(최대 5,000). 같은 캐시 |
+| `GET /robots.txt` | 스위치 꺼짐: 기존 파일과 같다(`/insights` 막음). 켬: `/insights` 허용 + `Sitemap:` 줄 |
+| `/insights/`·`/insights/<id>` | `<title>`·`<meta robots>`·`<link rel=canonical>`·`description`·Open Graph·RSS `<link rel=alternate>`를 서버가 머리에 넣는다. 값은 모두 속성 이스케이프. 모르는 글·`members` 글은 canonical 없이 항상 noindex |
+
+**색인 스위치** `insight_schedule.indexAllowed`(기본 **꺼짐**, 관리 화면 «주제» 탭 «검색 엔진 색인 허용», `PUT /schedule`의 `indexAllowed`). 꺼짐이면 `X-Robots-Tag: noindex`·`meta robots noindex`가 그대로다. 켜면 `/insights` 페이지만 `index,follow`가 되고 API(`/api/…`)는 계속 noindex·robots 차단이다. 본문은 브라우저가 API로 채우므로(`/api/`는 robots로 막힘) 검색 엔진이 보는 것은 머리 태그뿐이다. 본문까지 보이게 하려면 서버 렌더가 필요하고 그건 이번 범위 밖이다. 켜기 전에 한 번 확인한다.
+
 쓰기 요청 64 KiB. 외부 커넥터 열쇠는 없다. 관리 화면에 «공개» 버튼은 없다(공개는 텔레그램 승인 한 길). 오류 응답은 `lib/error-response.mjs`.
 
 ## 12. 운영 반영 (매번 사용자 확인)
