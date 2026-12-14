@@ -12,7 +12,7 @@ const time = v => v ? new Date(v).toLocaleString('ko-KR', { timeZone: 'Asia/Seou
 const STATE = { queued: '대기', researching: '자료 찾는 중', outlining: '개요 쓰는 중', drafting: '글 쓰는 중', checking: '검사 중', reviewing: '대조 검수 중', stored: '승인 대기', held: '멈춤', failed: '실패', withdrawn: '거둠', published: '공개됨' };
 const REASON = { search_unavailable: '검색 연결 실패', too_few_sources: '자료 부족', no_thesis: '쓸 거리 없음', model_error: '모델 오류', busy: '대화에 밀림', timeout: '시간 초과', interrupted: '재시작으로 끊김', check_failed: '검사 미통과', review_unparsable: '검수 답 못 읽음', approval_hold: '보류함', approval_expired: '승인 만료', leak_queries: '안전한 검색어 없음', review_queue_full: '검토 대기 가득', no_news: '새 소식 적음' };
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
-const OUTCOME = { skipped_limit: '하루·주 상한이라 쉼', skipped_reviews: '검토 대기가 가득해 쉼', skipped_leak: '주제에 금지어가 있어 쉼', skipped_no_topic: '켜진 주제가 없어 쉼', missed: '시각을 놓침(서버가 꺼져 있었어요)' };
+const OUTCOME = { skipped_limit: '하루 한도라 쉼', skipped_reviews: '검토 대기가 가득해 쉼', skipped_leak: '주제에 금지어가 있어 쉼', skipped_no_topic: '켜진 주제가 없어 쉼', missed: '시각을 놓침(서버가 꺼져 있었어요)' };
 const slotText = iso => iso ? new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 let tab = 'jobs', refreshTimer = null;
 
@@ -53,26 +53,31 @@ function lastText(schedule) {
   return `${time(schedule.lastAt)} · ${result}`;
 }
 function scheduleCard(schedule) {
-  const card = el('div', undefined, 'ins-card'), on = Object.assign(el('input'), { type: 'checkbox', checked: schedule.enabled }), clock = Object.assign(el('input'), { type: 'time', value: schedule.time, required: true });
+  const card = el('div', undefined, 'ins-card'), on = Object.assign(el('input'), { type: 'checkbox', checked: schedule.enabled });
+  const clocks = [0, 1, 2].map(i => Object.assign(el('input'), { type: 'time', value: schedule.times[i] || '', required: i === 0 }));
   const days = el('div', undefined, 'ins-row'), boxes = DAYS.map((name, d) => { const b = Object.assign(el('input'), { type: 'checkbox', checked: schedule.days.includes(d) }), label = el('label', undefined, 'ins-day'); label.append(b, document.createTextNode(name)); days.append(label); return b; });
-  const save = el('button', '저장', 'primary'), onLabel = el('label', undefined, 'ins-day'); onLabel.append(on, document.createTextNode('자동 실행 켜기'));
+  const limit = el('select'); for (const n of [1, 2, 3]) limit.append(Object.assign(el('option', `${n}편`), { value: String(n), selected: n === schedule.perDay }));
+  const auto = Object.assign(el('input'), { type: 'checkbox', checked: schedule.autoRegister });
+  const save = el('button', '저장', 'primary'), onLabel = el('label', undefined, 'ins-day'), autoLabel = el('label', undefined, 'ins-day');
+  onLabel.append(on, document.createTextNode('자동 실행 켜기')); autoLabel.append(auto, document.createTextNode('스텔라가 제안한 새 주제를 자동으로 등록'));
   save.onclick = () => guarded(save, async () => {
-    const picked = boxes.flatMap((b, d) => b.checked ? [d] : []);
-    if (picked.length < 1 || picked.length > 2) throw Error('요일은 1~2개만 고를 수 있어요.');
-    await api('/schedule', { method: 'PUT', body: JSON.stringify({ enabled: on.checked, days: picked, time: clock.value }) }); await show();
+    const picked = boxes.flatMap((b, d) => b.checked ? [d] : []), times = clocks.map(c => c.value).filter(Boolean);
+    if (picked.length < 1) throw Error('요일을 하나 이상 고르세요.');
+    await api('/schedule', { method: 'PUT', body: JSON.stringify({ enabled: on.checked, days: picked, times, perDay: Number(limit.value), autoRegister: auto.checked }) }); await show();
   });
-  card.append(el('h3', '자동 실행'), onLabel, el('label', '요일 (최대 2개)'), days, el('label', '시각 (한국 시간)'), clock, el('p'), save,
+  const times = el('div', undefined, 'ins-row'); times.append(...clocks);
+  card.append(el('h3', '자동 실행'), onLabel, el('label', '요일'), days, el('label', '시각 (한국 시간, 하루 최대 3번, 90분 이상 띄우기)'), times, el('label', '하루 글 한도 (자동·수동 합쳐서)'), limit, el('p'), autoLabel, el('p', '켜 두면 글이 끝난 뒤 스텔라가 뽑은 새 주제가 바로 «켜짐»으로 등록돼요(켜진 주제 20개까지, 하루 2개까지). 싫은 주제는 아래에서 끄거나 지우세요. 끄면 예전처럼 텔레그램 버튼으로 물어요.', 'muted'), el('p'), save,
     el('p', schedule.enabled ? `다음 실행: ${slotText(schedule.next)}${schedule.nextTopic ? ` · 주제 «${schedule.nextTopic}»` : ' · 켜진 주제가 없어요'}` : '꺼져 있어요. 켜기 전에는 아무것도 돌지 않아요.', 'muted'), el('p', `마지막: ${lastText(schedule)}`, 'muted'));
   return card;
 }
-const SUGGESTION = { pending: '대기', sending: '대기', sent: '대기', send_failed: '대기', registered: '등록함', dismissed: '넘김', expired: '만료' };
+const SUGGESTION = { pending: '대기', sending: '대기', sent: '대기', send_failed: '대기', registered: '등록함', auto_registered: '자동 등록', dismissed: '넘김', expired: '만료' };
 function suggestionRows(suggestions) {
   const card = el('div', undefined, 'ins-card');
   card.append(el('h3', '제안된 주제'));
-  if (!suggestions.length) card.append(el('p', '아직 제안이 없어요. 글이 검토본까지 가면 스텔라가 새 주제를 하나 제안할 수 있어요.', 'muted'));
+  if (!suggestions.length) card.append(el('p', '아직 제안이 없어요. 글이 검토본까지 가면 스텔라가 새 주제를 하나 뽑을 수 있어요.', 'muted'));
   for (const s of suggestions) {
     const open = SUGGESTION[s.status] === '대기', row = el('div', undefined, 'ins-item'), info = el('div');
-    info.append(el('h3', s.name), el('p', s.direction, 'muted'), pill(SUGGESTION[s.status] || s.status, open ? 'warn' : s.status === 'registered' ? 'ok' : ''), el('span', open ? `${time(s.expiresAt)}까지` : time(s.decidedAt), 'muted'));
+    info.append(el('h3', s.name), el('p', s.direction, 'muted'), pill(SUGGESTION[s.status] || s.status, open ? 'warn' : ['registered', 'auto_registered'].includes(s.status) ? 'ok' : ''), el('span', open ? `${time(s.expiresAt)}까지` : time(s.decidedAt), 'muted'));
     row.append(info);
     if (open) {
       const actions = el('div', undefined, 'ins-row'), register = el('button', '등록'), dismiss = el('button', '넘기기');
@@ -94,11 +99,12 @@ async function renderTopics(panel) {
   panel.append(form);
   for (const t of topics) {
     const card = el('div', undefined, 'ins-item'), info = el('div'); const lj = t.lastJob; info.append(el('h3', `${t.nextUp ? t.nextUp + '번째 · ' : ''}${t.id}. ${t.name}`), el('p', t.direction || '방향 없음', 'muted'), pill(t.enabled ? '켜짐' : '꺼짐', t.enabled ? 'ok' : ''), el('span', `마지막 ${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' }) : '—'}${lj ? ' · 최근 결과 ' + (lj.failure ? (REASON[lj.failure] || lj.failure) : STATE[lj.state] || lj.state) : ''}`, 'muted'));
-    const actions = el('div', undefined, 'ins-row'), now = el('button', '지금 쓰기'), edit = el('button', '고치기'), toggle = el('button', t.enabled ? '끄기' : '켜기');
+    const actions = el('div', undefined, 'ins-row'), now = el('button', '지금 쓰기'), edit = el('button', '고치기'), toggle = el('button', t.enabled ? '끄기' : '켜기'), remove = el('button', '지우기');
+    remove.onclick = () => guarded(remove, async () => { if (!confirm(`«${t.name}» 주제를 지울까요? 이미 쓴 글은 그대로 남아요.`)) return; await api('/topics/' + t.id, { method: 'DELETE' }); await show(); });
     edit.onclick = () => guarded(edit, async () => { const direction = prompt('방향 (300자 이내)', t.direction); if (direction === null) return; const exclude = prompt('제외어 (쉼표로 구분)', t.exclude.join(', ')); if (exclude === null) return; await api('/topics/' + t.id, { method: 'PATCH', body: JSON.stringify({ direction, exclude: exclude.split(',').map(x => x.trim()).filter(Boolean) }) }); await show(); });
     now.onclick = () => guarded(now, async () => { await post('/jobs', { topicId: t.id, requestId: crypto.randomUUID() }); tab = 'jobs'; await show(); });
     toggle.onclick = () => guarded(toggle, async () => { await api('/topics/' + t.id, { method: 'PATCH', body: JSON.stringify({ enabled: !t.enabled }) }); await show(); });
-    actions.append(now, edit, toggle); card.append(info, actions); panel.append(card);
+    actions.append(now, edit, toggle, remove); card.append(info, actions); panel.append(card);
   }
   const { base, terms } = await api('/blocklist'), box = el('div', undefined, 'ins-card'), area = el('textarea');
   area.style.minHeight = '110px'; area.value = terms.join('\n');

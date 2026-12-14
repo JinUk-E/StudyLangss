@@ -27,6 +27,7 @@ const source = [{ n: 1, title: '자료', url: 'https://alpha.example.org/a', met
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'ins-suggest-')); now = Date.parse('2026-12-10T03:00:00Z'); seq = 0; calls = []; nextMessage = 100;
   store = createInsightsStore({ file: join(dir, 'i.sqlite'), clock });
+  store.setSchedule({ autoRegister: false });   // these tests follow the ask-first path; auto-registration has its own tests below
   const api = async (_t, method, payload) => {
     calls.push({ method, payload });
     if (method === 'getMe') return { is_bot: true, username: 'Bochi_j_bot' };
@@ -68,11 +69,14 @@ test('a suggestion is refused for links, code, @, dashes, blocked words, bad siz
   assert.equal(check(ok, ['다른 주제']) !== null, true);
 });
 
-test('weekly cap of three, open cap, and expiry after seven days', () => {
+test('daily cap of two, open cap of three, and expiry after seven days', () => {
   const first = store.addSuggestion({ name: '주제 하나', direction: '방향' });
   assert.equal(new Date(first.expiresAt) - new Date(first.createdAt), LIMITS.suggest.expiresMs);
-  store.addSuggestion({ name: '주제 둘', direction: '방향' }); store.addSuggestion({ name: '주제 셋', direction: '방향' });
-  assert.equal(store.addSuggestion({ name: '주제 넷', direction: '방향' }), null);
+  store.addSuggestion({ name: '주제 둘', direction: '방향' });
+  assert.equal(store.addSuggestion({ name: '주제 셋', direction: '방향' }), null);   // two a day
+  now += 86400000;
+  assert.ok(store.addSuggestion({ name: '주제 셋', direction: '방향' }));
+  assert.equal(store.addSuggestion({ name: '주제 넷', direction: '방향' }), null);   // three open at once
   now += 8 * 86400000;
   assert.equal(store.expireSuggestions().length, 0);
   assert.deepEqual(store.listSuggestions().map(s => s.status), ['expired', 'expired', 'expired']);
@@ -287,7 +291,7 @@ test('the suggestion call gives way to conversation and never touches the finish
 });
 
 test('with the weekly or open cap reached no model call is made for a suggestion', async () => {
-  for (const n of ['하나', '둘', '셋']) store.addSuggestion({ name: '주제 ' + n, direction: '방향' });
+  for (const n of ['하나', '둘']) store.addSuggestion({ name: '주제 ' + n, direction: '방향' });
   assert.equal(store.suggestionRoom(), false);
   const upstream = fakeUpstream(), job = queue();
   await runnerFor(upstream).tick();
@@ -349,4 +353,59 @@ test('the whole job stays inside jobMs even when a model call hangs: draft stage
     assert.equal(store.getJob(job.id).state, 'failed'); assert.equal(store.getJob(job.id).failure, 'timeout'); assert.equal(lock.held(), null);
     now += 3 * 24 * 3600000;
   }
+});
+
+// ---- auto-registration (spec §15.5): on by default, with caps
+
+test('auto-registration: a suggestion becomes an enabled topic at once, with no Telegram message; the switch, the active cap and a taken name keep the ask-first path', async () => {
+  store.setSchedule({ autoRegister: true });
+  const row = store.addSuggestion({ name: '주제 하나', direction: '첫 방향' });
+  assert.equal(row.status, 'auto_registered');
+  assert.deepEqual(store.listTopics().map(t => [t.name, t.direction, t.enabled]), [['주제 하나', '첫 방향', true]]);
+  await agent.sendInsightApprovals(); assert.equal(sent().length, 0);            // nothing to ask
+  assert.equal(store.decideSuggestion({ id: row.id, action: 'dismiss' }).outcome, 'duplicate');
+  assert.ok(store.db.prepare("SELECT 1 FROM insight_events WHERE action='suggestion_auto_registered'").get());
+  store.setSchedule({ autoRegister: false });                                  // switch off: ordinary pending suggestion
+  now += 86400000;
+  assert.equal(store.addSuggestion({ name: '주제 둘', direction: '방향' }).status, 'pending'); assert.equal(store.listTopics().length, 1);
+  store.setSchedule({ autoRegister: true }); now += 86400000;
+  for (let i = 0; i < LIMITS.suggest.activeTopicsMax; i++) if (store.listTopics().length < LIMITS.suggest.activeTopicsMax) store.addTopic({ name: '채움 ' + i });
+  assert.equal(store.addSuggestion({ name: '주제 셋', direction: '방향' }).status, 'pending');   // active topics at the cap
+  store.setTopicEnabled(2, false);
+  now += 86400000; store.db.prepare('DELETE FROM insight_suggestions').run();
+  assert.equal(store.addSuggestion({ name: '채움 5', direction: '이름이 이미 있어요' }).status, 'pending');   // same name: not registered twice
+});
+
+test('auto-registration keeps the daily cap of two registrations and the weekly cap', () => {
+  store.setSchedule({ autoRegister: true });
+  assert.equal(store.addSuggestion({ name: '하나 주제', direction: '방향' }).status, 'auto_registered');
+  assert.equal(store.addSuggestion({ name: '둘째 이야기', direction: '방향' }).status, 'auto_registered');
+  assert.equal(store.addSuggestion({ name: '셋째 소식', direction: '방향' }), null); assert.equal(store.listTopics().length, 2);
+  for (let day = 1; day <= 5; day++) { now += 86400000; for (const n of ['a', 'b']) store.addSuggestion({ name: `날${day}${n} 주제`, direction: '방향' }); }
+  assert.equal(store.addSuggestion({ name: '마지막 주제 하나', direction: '방향' }), null);   // 10 in a week
+});
+
+test('a deleted topic disappears from the list; its name is not suggested again for 90 days', () => {
+  store.setSchedule({ autoRegister: true });
+  store.addSuggestion({ name: '지울 주제', direction: '방향' });
+  const [topic] = store.listTopics(); store.deleteTopic(topic.id);
+  assert.equal(store.listTopics().length, 0); assert.throws(() => store.deleteTopic(topic.id), e => e.status === 404);
+  assert.ok(store.recentSuggestionNames().includes('지울 주제'));
+  assert.equal(checkSuggestion({ name: '지울 주제', direction: '방향' }, { leakGuard, taken: store.recentSuggestionNames() }), null);
+});
+
+test('the runner: a good suggestion is registered right away; a banned word or a look-alike never is (default switch on)', async () => {
+  store.setSchedule({ autoRegister: true });
+  store.addTopic({ name: '로컬 모델 보안 점검' });
+  const good = () => JSON.stringify({ name: '작은 모델 묶어 쓰기', direction: '작은 모델 여러 개를 함께 쓰는 방식이 왜 늘어나는지 살펴봐요' });
+  const job = queue();
+  await runnerFor(fakeUpstream({ script: { suggest: good } })).tick();
+  assert.equal(store.getJob(job.id).state, 'stored');
+  assert.deepEqual(store.listTopics().map(t => t.name), ['로컬 모델 보안 점검', '작은 모델 묶어 쓰기']);
+  assert.equal(store.listSuggestions()[0].status, 'auto_registered');
+  for (const bad of [{ name: '모래게임즈 매출', direction: '내부 이야기' }, { name: '로컬 모델 보안 점검 2', direction: '비슷해요' }, { name: 'x'.repeat(41), direction: '길어요' }, { name: '링크 주제', direction: 'https://a.example.org' }]) {
+    now += 86400000; queue('로컬 언어 모델 ' + Math.random());
+    await runnerFor(fakeUpstream({ script: { suggest: () => JSON.stringify(bad) } })).tick();
+  }
+  assert.equal(store.listTopics().length, 2);
 });

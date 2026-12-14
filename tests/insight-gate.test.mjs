@@ -90,3 +90,52 @@ test('cross-check verdicts: pass, fix and block, with one retry and then an unpa
   assert.equal(flaky.verdict, 'pass');
   await assert.rejects(review({ review: () => '계속 JSON이 아니에요' }), e => e.code === 'review_unparsable');
 });
+
+// ---- layout: subheadings and short paragraphs (spec §8.5)
+import { parseBody, bodyParagraphs, bodyWithoutHeadings } from '../lib/insight-render.mjs';
+import { autoCorrect } from '../lib/insight/autocorrect.mjs';
+
+test('layout: 2~4 subheadings are fine; none, one or five only warn; heading lines do not count as length or as paragraphs', () => {
+  const body = goodDraft().body, plain = bodyWithoutHeadings(body);
+  assert.equal((body.match(/^## /gm) || []).length, 3);
+  let r = gate({ body }); assert.equal(r.ok, true); assert.deepEqual(r.warnings, []);
+  const none = body.replace(/^## .*\n\n/gm, '');
+  r = gate({ body: none }); assert.ok(r.ok && r.warnings.some(w => w.startsWith('format') && w.includes('소제목(##)은 2~4개예요(지금 0개)')));
+  r = gate({ body: body.replace('## 사람들의 변화', '## 하나\n\n내용 [1].\n\n## 둘\n\n내용 [1].\n\n## 사람들의 변화') }); assert.ok(r.warnings.some(w => w.includes('지금 5개')));
+  assert.equal(bodyParagraphs(body).some(p => /^#/.test(p)), false);
+  assert.ok(plain.length < body.length && !/^## /m.test(plain));
+  // a heading directly above its text (no blank line) must not hide that text from the paragraph checks
+  assert.deepEqual(bodyParagraphs('## 제목\n본문이에요 [1].\n\n둘째예요 [2].'), ['본문이에요 [1].', '둘째예요 [2].']);
+  // a heading line with no footnote and no polite ending is not a «bare paragraph» or a style miss
+  assert.ok(!gate({ body }).results.some(x => ['citations', 'style'].includes(x.code) && x.level !== 'pass'));
+});
+
+test('layout: two or more paragraphs over four sentences warn once; one long paragraph is allowed', () => {
+  const body = goodDraft().body, long = '첫째예요 [1]. 둘째예요 [1]. 셋째예요 [1]. 넷째예요 [1]. 다섯째예요 [1].';
+  assert.ok(!gate({ body: body + '\n\n' + long }).warnings.some(w => w.includes('긴 문단')));
+  const two = gate({ body: body + '\n\n' + long + '\n\n' + long.replace('첫째', '여섯째') });
+  assert.ok(two.ok && two.warnings.some(w => w.includes('긴 문단 2개')));
+});
+
+test('layout: a ## heading with a footnote or a closing period is cleaned mechanically; # and #### still go', () => {
+  const out = autoCorrect({ head: { title: '제목', summary: '요약' }, body: '## 첫 소제목 [1]\n\n문단이에요 [1].\n\n### 둘째 소제목.\n\n# 큰 제목\n\n## 멀쩡한 소제목' });
+  assert.equal(out.body, '## 첫 소제목\n\n문단이에요 [1].\n\n### 둘째 소제목\n\n큰 제목\n\n## 멀쩡한 소제목');
+  assert.deepEqual(out.fixes.sort(), ['heading', 'heading_note']);
+});
+
+test('render: ## becomes h2 and h3 stays h3, text stays literal, and an old post without headings renders as before', () => {
+  const blocks = parseBody('요약이에요 [1].\n\n## 소제목 <b>x</b>\n본문이에요 **굵게** [2].\n\n- 하나\n- 둘\n\n### 작은 제목\n\n끝이에요.');
+  assert.deepEqual(blocks.map(b => b.type), ['p', 'h2', 'p', 'list', 'h3', 'p']);
+  assert.deepEqual(blocks[1].inline, [{ t: 'text', v: '소제목 <b>x</b>' }]);   // no HTML: the browser sets textContent
+  assert.ok(!JSON.stringify(blocks).includes('"type":"h1"'));
+  assert.deepEqual(parseBody('# 큰 제목\n\n일반 문단이에요.').map(b => b.type), ['p', 'p']);   // # is not a heading: literal text
+  const old = parseBody('첫 문단이에요 [1].\n\n둘째 문단이에요 [2].\n\n셋째 문단이에요 [3].');
+  assert.deepEqual(old.map(b => b.type), ['p', 'p', 'p']);
+});
+
+test('review: heading lines are not counted as paragraphs and each short paragraph is checked with only its own sources', async () => {
+  const seen = [], upstream = { async capabilities() { return []; }, async *generate(_m, messages) { seen.push(messages[1].content); yield { message: { content: JSON.stringify({ claims: [{ sentence: 's', sourceIds: [1], support: 'yes' }], invented: [], private: [] }) }, done: false }; yield { done: true }; } };
+  const body = goodDraft().body, review = await runReview({ upstream, model: 'm', body, pack: pack(), signal: new AbortController().signal });
+  assert.equal(review.verdict, 'pass'); assert.equal(review.paragraphs, bodyParagraphs(body).filter(p => p.length >= 40).length);
+  assert.ok(seen.every(text => !/^문단:\n##/.test(text)) && seen.every(text => !text.includes('문단:\n## ')));
+});

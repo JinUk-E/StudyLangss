@@ -30,7 +30,7 @@ const MORE = [
   '네 번째 자료는 가장 조심스러운 목소리를 담고 있어요. 편리함이 커질수록 확인하지 않은 파일과 문서를 믿는 습관이 위험해질 수 있다고 하고, 그래서 설계 단계에서 권한을 좁히라고 권해요 [4]. 이 부분은 앞으로도 계속 지켜볼 대목이에요 [4]. 작은 습관 하나가 큰 사고를 막아 줄 수 있다고 해요 [4].'
 ];
 export const goodDraft = () => {
-  const body = [PARAGRAPHS[0], '## 숫자로 본 흐름', PARAGRAPHS[1], PARAGRAPHS[2], '## 사람들의 변화', PARAGRAPHS[3], PARAGRAPHS[4], PARAGRAPHS[5], PARAGRAPHS[6], PARAGRAPHS[7], ...MORE, '## 해석과 남은 질문', PARAGRAPHS[8], PARAGRAPHS[9], PARAGRAPHS[10]].join('\n\n');
+  const body = [PARAGRAPHS[0], '## 숫자로 본 흐름', PARAGRAPHS[1], PARAGRAPHS[2], '## 사람들의 변화', PARAGRAPHS[3], PARAGRAPHS[4], PARAGRAPHS[5], PARAGRAPHS[6], PARAGRAPHS[7], ...MORE, '자료를 나란히 놓고 보면 공통된 목소리도 있어요. 로컬에서 돌린다는 편안함과 그에 따르는 책임을 함께 말하는 자료가 여럿이었어요 [2][4]. 그래서 이 글도 장점과 조심할 점을 같은 무게로 다루려고 했어요 [1].', '## 해석과 남은 질문', PARAGRAPHS[8], PARAGRAPHS[9], PARAGRAPHS[10]].join('\n\n');
   return { head: { title: '로컬 언어 모델, 이제 생활 속으로', summary: '개인 컴퓨터에서 도는 언어 모델이 왜 가까워졌는지, 무엇을 조심해야 하는지 자료로 정리했어요.', tags: ['로컬AI', '언어모델'] }, body };
 };
 export const draftText = ({ head, body }) => `${JSON.stringify(head)}\n\n${body}`;

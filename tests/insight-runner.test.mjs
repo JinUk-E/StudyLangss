@@ -171,7 +171,7 @@ test('the runner and the library maintenance share one background lock', async (
 
 test('a draft with a big heading, a code fence and a dash is corrected mechanically with no second model call', async () => {
   const messy = goodDraft();
-  messy.body = messy.body.replace('## 숫자로 본 흐름', '# 숫자로 본 흐름').replace('이 글에서는 그 흐름이', '이 글에서는 — 그 흐름이').replace('## 사람들의 변화', '```\nunity -batchmode\n```');
+  messy.body = messy.body.replace('## 숫자로 본 흐름', '# 숫자로 본 흐름').replace('이 글에서는 그 흐름이', '이 글에서는 — 그 흐름이').replace('## 사람들의 변화\n', '## 사람들의 변화\n\n```\nunity -batchmode\n```\n');
   const upstream = fakeUpstream({ draft: draftText(messy) }), job = queue();
   await make(upstream).tick();
   const done = store.getJob(job.id);
@@ -201,4 +201,11 @@ test('the expand rewrite happens once; a still-short result goes to the ordinary
   assert.equal(drafts, 3); assert.equal(done.lengthExpanded, 1); assert.equal(done.autoFixUsed, 1); assert.equal(done.redrafts, 0); assert.equal(done.state, 'stored');
   assert.equal(upstream.calls.filter(c => c.messages[0].content.includes('문단을 보강해 늘려')).length, 1);
   assert.equal(store.redraft(job.id, '').redrafts, 1); assert.equal(store.getJob(job.id).lengthExpanded, 0);
+});
+
+test('the writing and the cross-check model may be the same name: nothing in the run assumes two model families', async () => {
+  const upstream = fakeUpstream(), job = queue();
+  await make(upstream, { options: { writerModel: 'one:model', reviewModel: 'one:model' } }).tick();
+  assert.equal(store.getJob(job.id).state, 'stored');
+  assert.ok(upstream.calls.length >= 4 && upstream.calls.every(c => c.model === 'one:model'));
 });

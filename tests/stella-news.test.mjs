@@ -336,7 +336,7 @@ test('the news modules never import the library, tasks, planner, ideas, chat his
 test('insight limits and the insight job table are untouched by news runs', async () => {
   const t = setup(); await t.runner.runNow('milan').done;
   assert.equal(t.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE '%job%' OR name LIKE '%insight%'").get().n, 0);
-  assert.equal(LIMITS.perDay, 2); assert.equal(LIMITS.perWeek, 7); assert.equal(LIMITS.news.perDay, 16);
+  assert.equal(LIMITS.perDay, 3); assert.equal(LIMITS.perWeek, undefined); assert.equal(LIMITS.news.perDay, 16);
 });
 
 test('owner API: view, settings, per-topic switch, run refusal and run history', async () => {

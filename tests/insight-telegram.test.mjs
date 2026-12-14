@@ -65,8 +65,10 @@ test('refusals answer once and create nothing; ordinary talk about insights stay
   await agent.update(secret, msg(13, 42, '인사이트 첫째 주제')); store.setState(store.listJobs()[0].id, 'stored');
   await agent.update(secret, msg(14, 42, '인사이트 둘째 주제')); store.setState(store.listJobs()[0].id, 'stored');
   const before = store.listJobs().length;
-  await agent.update(secret, msg(15, 42, '인사이트 셋째 주제'));
-  assert.equal(store.listJobs().length, before); assert.match(sent('sendMessage').at(-1).payload.text, /오늘 인사이트는 2편/);
+  await agent.update(secret, msg(15, 42, '인사이트 셋째 주제')); store.setState(store.listJobs()[0].id, 'stored');
+  const full = store.listJobs().length;
+  await agent.update(secret, msg(16, 42, '인사이트 넷째 주제'));
+  assert.equal(store.listJobs().length, full); assert.ok(full > before); assert.match(sent('sendMessage').at(-1).payload.text, /오늘 인사이트는 3편/);
 });
 
 test('strangers, groups, bots, a wrong secret and updates from before pairing cannot start work', async () => {

@@ -41,21 +41,26 @@ test('a missing board file is an empty public board, not an error', () => {
   assert.deepEqual(empty.listPublic(), { items: [], nextCursor: null }); assert.equal(empty.getPublic('00000000-0000-0000-0000-000000000000'), null);
 });
 
-test('intake limits: one active job, two per day; failed jobs are not counted; repeats are idempotent', () => {
+test('intake limits: one active job, three per day; failed jobs are not counted; repeats are idempotent', () => {
   const first = store.createJob({ topicText: '첫 주제', trigger: 'chat', requestKey: 'chat:one-key' });
   assert.equal(store.createJob({ topicText: '첫 주제', trigger: 'chat', requestKey: 'chat:one-key' }).duplicate, true);
   assert.throws(() => store.createJob({ topicText: '둘째', trigger: 'web', requestKey: 'web:second' }), e => e.status === 409 && e.message.includes(first.job.code));
   store.setState(first.job.id, 'stored');
   store.createJob({ topicText: '둘째', trigger: 'web', requestKey: 'web:second' });
   store.setState(store.listJobs()[0].id, 'stored');
-  assert.throws(() => store.createJob({ topicText: '셋째', trigger: 'web', requestKey: 'web:third' }), e => e.status === 429 && /오늘 인사이트는 2편/.test(e.message));
+  store.createJob({ topicText: '셋째', trigger: 'web', requestKey: 'web:third' });
+  store.setState(store.listJobs()[0].id, 'stored');
+  assert.throws(() => store.createJob({ topicText: '넷째', trigger: 'web', requestKey: 'web:fourth' }), e => e.status === 429 && e.reason === 'day' && /오늘 인사이트는 3편/.test(e.message));
+  store.setSchedule({ perDay: 2 });   // the daily limit is a setting (1~3)
+  assert.throws(() => store.createJob({ topicText: '다섯째', trigger: 'web', requestKey: 'web:fifth' }), e => /2편/.test(e.message));
+  store.setSchedule({ perDay: 3 });
   minutes(24 * 60);
   for (let i = 0; i < 5; i++) { store.createJob({ topicText: 'n' + i, trigger: 'web', requestKey: 'web:day-' + i }); store.setState(store.listJobs()[0].id, 'failed', { failure: 'x' }); }
   store.createJob({ topicText: '실패는 세지 않아요', trigger: 'web', requestKey: 'web:after-failed' });
 });
-test('weekly cap and open review cap', () => {
-  for (let day = 0; day < 4; day++) for (let i = 0; i < 2; i++) { if (day * 2 + i >= 7) break; newJob(); store.setState(store.listJobs()[0].id, 'stored'); if (i === 1) minutes(24 * 60); }
-  assert.throws(() => newJob(), e => e.status === 429 && /이번 주 인사이트는 7편/.test(e.message));
+test('no weekly cap: three a day for eight days all go through (a rolling week would refuse the 22nd)', () => {
+  for (let day = 0; day < 8; day++) { for (let i = 0; i < 3; i++) { newJob(); store.setState(store.listJobs()[0].id, 'stored'); store.db.prepare("UPDATE insight_posts SET status='published'").run(); minutes(5 * 60); } minutes(9 * 60); }
+  assert.equal(store.listJobs({ limit: 100 }).length, 24);
 });
 test('five review copies block a new request', () => {
   for (let i = 0; i < 5; i++) { const job = newJob(); store.saveReview(job.id, content({ title: 't' + i })); store.setState(job.id, 'stored'); if (i % 2) minutes(24 * 60); }

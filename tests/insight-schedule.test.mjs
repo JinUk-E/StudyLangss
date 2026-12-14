@@ -1,13 +1,14 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import * as sqlite from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInsightsStore } from '../lib/insights-store.mjs';
 import { createInsightSubmitter } from '../lib/insight/trigger.mjs';
 import { createInsightRoutes } from '../lib/insight-routes.mjs';
 import { createInsightScheduler, SCHEDULER_DEPENDENCIES } from '../lib/insight/scheduler.mjs';
-import { latestSlot, nextSlot, dueSlot, orderTopics, pickTopic, slotLabel } from '../lib/insight/schedule.mjs';
+import { latestSlot, nextSlot, dueSlot, slotGapsOk, orderTopics, pickTopic, slotLabel } from '../lib/insight/schedule.mjs';
 import { judgeFreshness, normalizeUrl } from '../lib/insight/freshness.mjs';
 import { createResearchRunner } from '../lib/stella-research/runner.mjs';
 import { createBackgroundLock } from '../lib/stella-research/background-lock.mjs';
@@ -84,8 +85,8 @@ const enable = () => store.setSchedule({ enabled: true, ...base });
 const jobsOf = trigger => store.listJobs().filter(j => j.trigger === trigger);
 
 test('settings: off by default, one row, one or two weekdays, HH:MM; turning on marks the latest slot as handled', () => {
-  assert.deepEqual(store.getSchedule(), { enabled: false, days: [1, 4], time: '03:30', lastSlot: null, lastOutcome: null, lastAt: null });
-  for (const bad of [{ days: [] }, { days: [1, 2, 3] }, { days: [1, 1] }, { days: [7] }, { days: [1.5] }, { time: '3:30' }, { time: '24:00' }, { enabled: 'yes' }]) assert.throws(() => store.setSchedule({ enabled: true, ...base, ...bad }), e => e.status === 400, JSON.stringify(bad));
+  assert.deepEqual(store.getSchedule(), { enabled: false, days: [0, 1, 2, 3, 4, 5, 6], times: ['09:00', '14:00', '20:00'], time: '09:00', perDay: 3, autoRegister: true, lastSlot: null, lastOutcome: null, lastAt: null });
+  for (const bad of [{ days: [] }, { days: [1, 2, 3, 4, 5, 6, 0, 1] }, { times: ['09:00', '10:00'] }, { times: ['09:00', '14:00', '20:00', '23:00'] }, { times: ['09:00', '09:00'] }, { times: [] }, { perDay: 4 }, { perDay: 0 }, { autoRegister: 'yes' }, { days: [1, 1] }, { days: [7] }, { days: [1.5] }, { time: '3:30' }, { time: '24:00' }, { enabled: 'yes' }]) assert.throws(() => store.setSchedule({ enabled: true, ...base, ...bad }), e => e.status === 400, JSON.stringify(bad));
   now = Date.parse(THU) + 60000;
   const saved = store.setSchedule({ enabled: true, days: [4, 1], time: '03:30' });
   assert.deepEqual([saved.enabled, saved.days, saved.lastSlot], [true, [1, 4], THU]);
@@ -141,6 +142,7 @@ test('a running job retries within the grace time; a missed slot is only recorde
 
 test('day limit and a full review shelf use up the slot and tell Nijika once; a banned topic word is reported without its name', async () => {
   store.addTopic({ name: '주제 A' }); now = Date.parse(THU) - 3600000; enable();
+  store.setSchedule({ perDay: 2 });
   for (let i = 0; i < 2; i++) { const j = store.createJob({ topicText: '수동' + i, trigger: 'web', requestKey: 'web:full-' + i + 'xx' }).job; store.setState(j.id, 'stored'); }
   now = Date.parse(THU); const s = scheduler();
   assert.equal(await s.tick(), 'skipped_limit');
@@ -161,6 +163,7 @@ test('the scheduler takes exactly {store, submitter, clock, notify}', () => {
 });
 
 test('intake refusals carry a reason code', () => {
+  store.setSchedule({ perDay: 2 });
   const create = n => store.createJob({ topicText: '주제' + n, trigger: 'web', requestKey: 'web:reason-' + n + 'xx' }).job;
   const j = create(1);
   assert.throws(() => create(2), e => e.reason === 'running' && e.status === 409);
@@ -203,7 +206,7 @@ test('admin API: schedule read and write, topic list in next-up order, topic edi
   assert.equal((await call('/schedule', 'GET')).value.schedule.enabled, false);
   const put = (await call('/schedule', 'PUT', { enabled: true, days: [1, 4], time: '03:30' })).value.schedule;
   assert.deepEqual([put.enabled, put.next, put.nextTopic], [true, MON, '주제 B']);
-  await assert.rejects(call('/schedule', 'PUT', { enabled: true, days: [1, 2, 3], time: '03:30' }), e => e.status === 400);
+  await assert.rejects(call('/schedule', 'PUT', { enabled: true, days: [1, 2, 3, 4, 5, 6, 0, 1], time: '03:30' }), e => e.status === 400);
   const list = (await call('/topics', 'GET')).value.topics;
   assert.deepEqual(list.map(t => [t.id, t.nextUp]), [[2, 1], [1, null]]);
   assert.equal((await call('/topics/2', 'PATCH', { direction: '새 방향', exclude: ['제외'] })).value.topic.direction, '새 방향');
@@ -265,4 +268,69 @@ test('an automatic run on a topic with no earlier post is not judged', async () 
   const job = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:t3' }).job;
   const upstream = fakeUpstream(); await runnerFor(upstream).tick();
   assert.notEqual(store.getJob(job.id).failure, 'no_news'); assert.ok(!upstream.calls[0].messages[0].content.includes('이후 소식 위주'));
+});
+
+// ---- three slots a day (spec §14.1)
+const SLOTS = ['09:00', '14:00', '20:00'], DAILY = { days: [0, 1, 2, 3, 4, 5, 6], times: SLOTS };
+const kst = (day, hm) => new Date(Date.parse(`2026-12-${day}T${hm}:00+09:00`)).toISOString();
+
+test('slots: latest and next across three times a day, in any order, over midnight, and the old single `time` still works', () => {
+  const f = (iso, p) => p({ now: new Date(iso), ...DAILY });
+  assert.equal(f(kst(14, '09:00'), latestSlot), kst(14, '09:00'));
+  assert.equal(f(kst(14, '13:59'), latestSlot), kst(14, '09:00'));
+  assert.equal(f(kst(14, '14:00'), latestSlot), kst(14, '14:00'));
+  assert.equal(f(kst(14, '23:30'), latestSlot), kst(14, '20:00'));
+  assert.equal(f(kst(14, '08:00'), latestSlot), kst(13, '20:00'));       // before the first slot: yesterday's last
+  assert.equal(f(kst(14, '09:00'), nextSlot), kst(14, '14:00'));
+  assert.equal(f(kst(14, '20:00'), nextSlot), kst(15, '09:00'));
+  assert.equal(latestSlot({ now: new Date(kst(14, '15:00')), days: DAILY.days, times: ['20:00', '09:00', '14:00'] }), kst(14, '14:00'));
+  assert.equal(latestSlot({ now: new Date(kst(14, '15:00')), days: [1], time: '03:30' }), kst(14, '03:30'));   // legacy input
+  assert.equal(slotGapsOk(['09:00', '14:00', '20:00'], 90), true); assert.equal(slotGapsOk(['09:00', '10:00'], 90), false);
+  assert.equal(slotGapsOk(['00:30', '23:30'], 90), false); assert.equal(slotGapsOk(['12:00'], 90), true);   // the wrap to the next day counts
+  const handled = kst(14, '09:00');
+  assert.equal(dueSlot({ now: new Date(kst(14, '14:05')), ...DAILY, lastSlot: handled, graceMs: GRACE }).state, 'due');
+  assert.equal(dueSlot({ now: new Date(kst(14, '14:05')), ...DAILY, lastSlot: kst(14, '14:00'), graceMs: GRACE }).state, 'idle');
+  assert.equal(dueSlot({ now: new Date(kst(14, '17:30')), ...DAILY, lastSlot: handled, graceMs: GRACE }).state, 'missed');   // 3.5 h late > 3 h grace
+});
+
+test('three slots in one day queue three topics in turn, then the day limit shuts the fourth (manual too)', async () => {
+  for (const n of ['A', 'B', 'C', 'D']) store.addTopic({ name: '주제 ' + n });
+  now = Date.parse(kst(14, '08:00')); store.setSchedule({ enabled: true, ...DAILY });
+  const s = scheduler(); const seen = [];
+  for (const hm of SLOTS) {
+    now = Date.parse(kst(14, hm)) + 60000;
+    const out = await s.tick(); assert.match(out, /^queued:/, hm);
+    const job = jobsOf('schedule')[0]; seen.push(job.topicText); assert.equal(job.createdAt.slice(0, 10) === new Date(now).toISOString().slice(0, 10), true);
+    store.setState(job.id, 'stored'); assert.equal(await s.tick(), null);
+  }
+  assert.deepEqual(seen, ['주제 A', '주제 B', '주제 C']);
+  assert.throws(() => store.createJob({ topicText: '수동', trigger: 'web', requestKey: 'web:manual-4th' }), e => e.reason === 'day');
+  now = Date.parse(kst(15, '09:00')) + 60000;
+  store.db.prepare("UPDATE insight_posts SET status='published'").run();
+  assert.match(await s.tick(), /^queued:/); assert.equal(jobsOf('schedule')[0].topicText, '주제 D');   // next day, the longest unused topic
+});
+
+test('a no_news slot does not use up the day: failed jobs are not counted', async () => {
+  for (const n of ['A', 'B', 'C', 'D']) store.addTopic({ name: '주제 ' + n });
+  now = Date.parse(kst(14, '08:00')); store.setSchedule({ enabled: true, ...DAILY }); const s = scheduler();
+  for (const hm of SLOTS) { now = Date.parse(kst(14, hm)) + 60000; assert.match(await s.tick(), /^queued:/); store.setState(jobsOf('schedule')[0].id, 'failed', { failure: 'no_news' }); }
+  assert.equal(store.createJob({ topicText: '수동 글', trigger: 'web', requestKey: 'web:manual-ok1' }).duplicate, false);
+});
+
+test('settings: the old single time and weekdays migrate to three daily slots; an enabled run does not fire on deploy', () => {
+  const file = join(dir, 'old.sqlite');
+  const { DatabaseSync } = sqlite;
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE insight_schedule (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER NOT NULL DEFAULT 0, days TEXT NOT NULL, time TEXT NOT NULL, lastSlot TEXT, lastOutcome TEXT, lastAt TEXT)");
+  db.prepare("INSERT INTO insight_schedule (id,enabled,days,time,lastSlot,lastOutcome,lastAt) VALUES (1,1,'[1,4]','03:30','2026-12-09T18:30:00.000Z','queued:ABCD','2026-12-10T03:30:00.000Z')").run(); db.close();
+  now = Date.parse(kst(14, '10:00'));
+  const migrated = createInsightsStore({ file, clock: () => new Date(now) });
+  const got = migrated.getSchedule();
+  assert.deepEqual([got.enabled, got.days, got.times, got.perDay, got.autoRegister, got.lastSlot, got.lastOutcome], [true, [0, 1, 2, 3, 4, 5, 6], SLOTS, 3, true, kst(14, '09:00'), 'queued:ABCD']);
+  migrated.close();
+  const again = createInsightsStore({ file, clock: () => new Date(now) });   // a second start changes nothing
+  assert.deepEqual(again.getSchedule().times, SLOTS); again.close();
+  // a legacy client that sends only {enabled, days, time} still works: that one time becomes the only slot
+  const legacy = store.setSchedule({ enabled: true, days: [1, 4], time: '03:30' });
+  assert.deepEqual([legacy.times, legacy.days, legacy.perDay], [['03:30'], [1, 4], 3]);
 });
