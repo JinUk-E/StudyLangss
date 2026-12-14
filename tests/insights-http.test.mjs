@@ -80,7 +80,8 @@ test('the admin pages and API are for the owner only', async () => {
     assert.equal((await call(chat, 'outsider', path)).status, 403, path);
     assert.equal((await call(chat, 'owner', path)).status, 200, path);
   }
-  for (const [method, path, value] of [['POST', '/api/chat/insights/jobs', { topicText: '남의 요청', requestId: 'abcdefgh1' }], ['POST', '/api/chat/insights/topics', { name: '남의 주제' }], ['PUT', '/api/chat/insights/blocklist', { terms: ['abc'] }], ['POST', '/api/chat/insights/webhook/sync', {}]]) assert.equal((await call(chat, 'member', path, method, value)).status, 403, path);
+  for (const [method, path, value] of [['POST', '/api/chat/insights/jobs', { topicText: '남의 요청', requestId: 'abcdefgh1' }], ['POST', '/api/chat/insights/topics', { name: '남의 주제' }], ['PUT', '/api/chat/insights/blocklist', { terms: ['abc'] }], ['POST', '/api/chat/insights/webhook/sync', {}], ['DELETE', '/api/chat/insights/topics/1', undefined], ['PUT', '/api/chat/insights/schedule', { enabled: true }]]) { for (const who of ['member', 'outsider']) assert.equal((await call(chat, who, path, method, value)).status, 403, `${who} ${method} ${path}`); }
+  assert.equal((await call(chat, null, '/api/chat/insights/topics/1', 'DELETE')).status, 401);
   const page = await call(chat, 'owner', '/chat/insights/'); assert.match(await page.text(), /스텔라 인사이트/);
   assert.equal((await call(chat, 'owner', '/chat/insights/00000000-0000-0000-0000-000000000000')).status, 200);
   assert.equal((await call(chat, 'owner', '/shared/insight-blocks.js')).status, 200);

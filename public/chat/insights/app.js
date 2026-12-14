@@ -12,7 +12,7 @@ const time = v => v ? new Date(v).toLocaleString('ko-KR', { timeZone: 'Asia/Seou
 const STATE = { queued: '대기', researching: '자료 찾는 중', outlining: '개요 쓰는 중', drafting: '글 쓰는 중', checking: '검사 중', reviewing: '대조 검수 중', stored: '승인 대기', held: '멈춤', failed: '실패', withdrawn: '거둠', published: '공개됨' };
 const REASON = { search_unavailable: '검색 연결 실패', too_few_sources: '자료 부족', no_thesis: '쓸 거리 없음', model_error: '모델 오류', busy: '대화에 밀림', timeout: '시간 초과', interrupted: '재시작으로 끊김', check_failed: '검사 미통과', review_unparsable: '검수 답 못 읽음', approval_hold: '보류함', approval_expired: '승인 만료', leak_queries: '안전한 검색어 없음', review_queue_full: '검토 대기 가득', no_news: '새 소식 적음' };
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
-const OUTCOME = { skipped_limit: '하루 한도라 쉼', skipped_reviews: '검토 대기가 가득해 쉼', skipped_leak: '주제에 금지어가 있어 쉼', skipped_no_topic: '켜진 주제가 없어 쉼', missed: '시각을 놓침(서버가 꺼져 있었어요)' };
+const OUTCOME = { skipped_limit: '하루 한도라 쉼', skipped_reviews: '검토 대기가 가득해 쉼', skipped_leak: '주제에 금지어가 있어 쉼', skipped_no_topic: '켜진 주제가 없어 쉼', missed: '시각을 놓침(서버가 꺼져 있었어요)', missed_busy: '앞 작업이 길어져 유예 시간을 넘겨 건너뜀', busy: '앞 작업이 끝나기를 기다리는 중' };
 const slotText = iso => iso ? new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 let tab = 'jobs', refreshTimer = null;
 

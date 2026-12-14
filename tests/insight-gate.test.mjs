@@ -139,3 +139,14 @@ test('review: heading lines are not counted as paragraphs and each short paragra
   assert.equal(review.verdict, 'pass'); assert.equal(review.paragraphs, bodyParagraphs(body).filter(p => p.length >= 40).length);
   assert.ok(seen.every(text => !/^문단:\n##/.test(text)) && seen.every(text => !text.includes('문단:\n## ')));
 });
+
+test('headings skip the footnote and review checks, so they are capped: 40 characters, six at most, numbers still checked', () => {
+  const body = goodDraft().body;
+  const long = gate({ body: body.replace('## 숫자로 본 흐름', '## ' + '길'.repeat(41)) }); assert.ok(!long.ok && long.reasons.some(r => r.includes('소제목은 40자')));
+  assert.ok(gate({ body: body.replace('## 숫자로 본 흐름', '## ' + '길'.repeat(40)) }).ok);
+  const many = body.replace('## 사람들의 변화', ['하나', '둘', '셋', '넷'].map(n => `## ${n}\n\n내용이에요 [1].`).join('\n\n') + '\n\n## 사람들의 변화');
+  const six = gate({ body: many }); assert.ok(!six.ok && six.reasons.some(r => r.includes('소제목은 6개까지')));   // 7 headings
+  const five = gate({ body: body.replace('## 사람들의 변화', '## 하나\n\n내용이에요 [1].\n\n## 둘\n\n내용이에요 [1].\n\n## 사람들의 변화') }); assert.ok(five.ok && five.warnings.some(w => w.includes('지금 5개')));   // 5~6: soft
+  const number = gate({ body: body.replace('## 숫자로 본 흐름', '## 2031년의 전망') }); assert.ok(!number.ok && number.reasons.some(r => r.startsWith('facts')));   // not in any source
+  assert.ok(gate({ body: body.replace('## 숫자로 본 흐름', '## 개발자 1200명의 답') }).ok);   // 1200 is in the sources
+});

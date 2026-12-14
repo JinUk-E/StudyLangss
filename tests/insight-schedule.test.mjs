@@ -334,3 +334,49 @@ test('settings: the old single time and weekdays migrate to three daily slots; a
   const legacy = store.setSchedule({ enabled: true, days: [1, 4], time: '03:30' });
   assert.deepEqual([legacy.times, legacy.days, legacy.perDay], [['03:30'], [1, 4], 3]);
 });
+
+test('setSchedule refuses: gap under 90 minutes, a repeated time, four times, a perDay outside 1~3; each leaves the settings untouched', () => {
+  store.setSchedule({ enabled: false, ...DAILY });
+  const before = JSON.stringify(store.getSchedule());
+  for (const bad of [{ times: ['09:00', '10:29'] }, { times: ['09:00', '09:00'] }, { times: ['06:00', '09:00', '14:00', '20:00'] }, { times: ['22:00', '23:00'] }, { times: ['23:30', '00:30'] }, { perDay: 0 }, { perDay: 4 }, { perDay: 1.5 }, { times: ['9:00'] }]) assert.throws(() => store.setSchedule({ enabled: true, ...bad }), e => e.status === 400, JSON.stringify(bad));
+  assert.equal(JSON.stringify(store.getSchedule()), before);
+  assert.deepEqual(store.setSchedule({ times: ['09:00', '10:30'] }).times, ['09:00', '10:30']);   // exactly 90 minutes is fine
+});
+
+test('the gap rule only looks at slots that really follow each other: the night wrap counts only when the next day also runs', () => {
+  assert.equal(slotGapsOk(['00:30', '23:30'], 90, [0, 1, 2, 3, 4, 5, 6]), false);
+  assert.equal(slotGapsOk(['00:30', '23:30'], 90, [1]), true);          // Monday only: 23:30 is never followed by a Tuesday 00:30
+  assert.equal(slotGapsOk(['00:30', '23:30'], 90, [1, 3]), true);
+  assert.equal(slotGapsOk(['00:30', '23:30'], 90, [6, 0]), false);      // Saturday then Sunday follow each other
+  assert.equal(slotGapsOk(['00:30', '23:30'], 90, [0, 6]), false);      // the same pair, listed the other way round
+  assert.equal(slotGapsOk(['09:00', '09:30'], 90, [1]), false);         // inside one day it always counts
+  assert.doesNotThrow(() => store.setSchedule({ enabled: false, days: [2], times: ['00:30', '23:30'] }));
+});
+
+test('the migration is one transaction and per-column: a half-done start is finished by the next start, and a failure leaves nothing behind', () => {
+  const file = join(dir, 'half.sqlite');
+  const db = new sqlite.DatabaseSync(file);
+  db.exec("CREATE TABLE insight_schedule (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER NOT NULL DEFAULT 0, days TEXT NOT NULL, time TEXT NOT NULL, lastSlot TEXT, lastOutcome TEXT, lastAt TEXT, times TEXT)");   // `times` added, the rest not
+  db.exec("CREATE TABLE insight_topics (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, direction TEXT NOT NULL, exclude TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, lastUsedAt TEXT, createdAt TEXT NOT NULL)");
+  db.exec("INSERT INTO insight_topics (name,direction,exclude,createdAt) VALUES ('옛 주제','','[]','2026-12-01T00:00:00Z')");
+  db.prepare("INSERT INTO insight_schedule (id,enabled,days,time) VALUES (1,0,'[1,4]','03:30')").run(); db.close();
+  const done = createInsightsStore({ file, clock: () => new Date(now) });
+  assert.deepEqual([done.getSchedule().times, done.getSchedule().days.length, done.getSchedule().perDay, done.getSchedule().autoRegister, done.listTopics()[0].source], [SLOTS, 7, 3, true, 'owner']);
+  done.close();
+  // a failure inside the migration rolls everything back
+  const broken = join(dir, 'broken.sqlite'), bad = new sqlite.DatabaseSync(broken);
+  bad.exec("CREATE TABLE insight_schedule (id INTEGER PRIMARY KEY CHECK (id=1), enabled INTEGER NOT NULL DEFAULT 0, days TEXT NOT NULL, time TEXT NOT NULL, lastSlot TEXT, lastOutcome TEXT, lastAt TEXT)");
+  bad.exec("CREATE VIEW insight_topics AS SELECT 1 AS id"); bad.close();   // CREATE TABLE IF NOT EXISTS skips it, and ALTER on a view fails
+  assert.throws(() => createInsightsStore({ file: broken, clock: () => new Date(now) }));
+  const check = new sqlite.DatabaseSync(broken); assert.equal(check.prepare('PRAGMA table_info(insight_schedule)').all().some(c => c.name === 'times'), false); check.close();
+});
+
+test('a slot held up by a running job says «busy»; past the grace time it ends as missed_busy, and a slot nobody saw ends as missed', async () => {
+  store.addTopic({ name: '주제 A' }); now = Date.parse(kst(14, '08:00')); store.setSchedule({ enabled: true, ...DAILY }); const s = scheduler();
+  const running = store.createJob({ topicText: '수동 글', trigger: 'web', requestKey: 'web:busy-run1' }).job;
+  now = Date.parse(kst(14, '09:00')) + 60000; assert.equal(await s.tick(), null);
+  assert.equal(store.getSchedule().lastOutcome, 'busy'); assert.notEqual(store.getSchedule().lastSlot, kst(14, '09:00'));   // the slot stays open
+  now = Date.parse(kst(14, '09:00')) + GRACE + 120000; assert.equal(await s.tick(), 'missed_busy');
+  store.setState(running.id, 'failed', { failure: 'x' });
+  now = Date.parse(kst(15, '09:00')) + GRACE + 120000; assert.equal(await s.tick(), 'missed');   // the server was not looking at all
+});
