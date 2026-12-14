@@ -70,11 +70,13 @@ function insightsPage(req, path, template, indexing) {
     });
   }
   if (guide) return done(`guide|${guide}|${siteContact}|${Boolean(ads)}`, 'public, max-age=600', () => ({ html: replaceMain(applyInsightsHead(template, insightsHead({ origin: siteOrigin, post: 'none', indexing, page: GUIDE_PAGES[guide] })), guideMain(guide, { contact: siteContact, adsOn: Boolean(ads) })) }));
-  const requested = /^\d{1,5}$/.test(query.get('page') || '') ? Number(query.get('page')) : 1, { items, total } = insights.listPage({ page: requested, perPage: PAGE_SIZE, tag });
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE)), listing = createHash('sha1').update(JSON.stringify(items)).digest('hex');
+  const requested = /^\d{1,5}$/.test(query.get('page') || '') ? Math.max(1, Number(query.get('page'))) : 1, { items, total } = insights.listPage({ page: requested, perPage: PAGE_SIZE, tag });
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (requested > pages) return { notFound: true };   // a page past the end is not an empty 200
+  const listing = createHash('sha1').update(JSON.stringify(items)).digest('hex');
   return done(`list|${requested}|${tag}|${total}|${listing}`, 'public, max-age=60', () => {
     const head = insightsHead({ origin: siteOrigin, post: 'none', indexing, page: requested > 1 ? { path: `/insights/?page=${requested}`, title: `인사이트 ${requested}쪽`, description: '스텔라가 자료를 찾아 쓰고, 운영자가 확인한 글이에요.' } : null });
-    if (tag || requested > pages) head.robots = '<meta name="robots" content="noindex,follow">';
+    if (tag) head.robots = '<meta name="robots" content="noindex,follow">';
     return { html: replaceMain(applyInsightsHead(template, head), listMain({ items, page: requested, pages, tag })) };
   });
 }
@@ -110,7 +112,7 @@ const server = createServer(async (req, res) => {
     const indexing = (path.startsWith('/insights') || path === '/robots.txt') && insights.indexAllowed();
     if (path.startsWith('/api/portfolio/insights') || (path.startsWith('/insights') && !indexing)) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     if (read && ['/insights/rss.xml', '/insights/sitemap.xml'].includes(path)) {
-      const rss = path.endsWith('rss.xml'), body = rss ? rssXml({ origin: siteOrigin, items: insights.feed(30) }) : sitemapXml({ origin: siteOrigin, posts: insights.feed(5000) });
+      const rss = path.endsWith('rss.xml'), body = rss ? rssXml({ origin: siteOrigin, items: insights.feed(30) }) : sitemapXml({ origin: siteOrigin, posts: insights.feed(5000), pages: indexing ? Object.values(GUIDE_PAGES).map(g => g.path) : [] });
       res.setHeader('Cache-Control', 'public, max-age=600');
       res.writeHead(200, { 'Content-Type': `${rss ? 'application/rss+xml' : 'application/xml'}; charset=utf-8` }); return res.end(method === 'HEAD' ? undefined : body);
     }
@@ -221,6 +223,7 @@ const server = createServer(async (req, res) => {
       let content = await readFile(resolve(root, 'public/site', asset[0]));
       if (asset[0] === 'insights.html') {   // public posts, the list and the guide pages are rendered here; an unknown or members-only post stays the static page with noindex
         const page = insightsPage(req, path, content.toString('utf8'), indexing);
+        if (page.notFound) return sendError(req, res, 404, '없는 쪽이에요.');
         if (page.build) {
           if (String(req.headers['if-none-match'] || '').split(',').some(tag => tag.trim().replace(/^W\//, '') === page.etag)) { res.setHeader('ETag', page.etag); res.setHeader('Cache-Control', page.cache); res.writeHead(304); return res.end(); }
           const built = page.build();
