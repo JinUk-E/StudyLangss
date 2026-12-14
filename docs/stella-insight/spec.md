@@ -12,7 +12,7 @@
 |---|---|
 | `lib/stella-research/` 엔진(작업기·검색·원문 읽기·자료 묶음·배경 잠금·유출 방지) | 정기 리포트 출력(주제 자동 실행은 §14에서 2단계로 더했다) |
 | `lib/insight/` 글쓰기·기계 검사·대조 검수·트리거 규칙 | 다이제스트 자동 발행, 승인 없는 공개 |
-| `lib/insights-store.mjs`(쓰기 한 곳 + 읽기 전용 연결), `lib/insight-render.mjs` | 댓글·RSS·홈 노출·이미지·서버 렌더 HTML |
+| `lib/insights-store.mjs`(쓰기 한 곳 + 읽기 전용 연결), `lib/insight-render.mjs` | 댓글·홈 노출·이미지 (RSS는 §11.1, 서버 렌더 HTML은 §11.2에서 더했다) |
 | 니지카: 승인 요청 버튼·`callback_query`·만료·보류·실패 보고·웹훅 `allowed_updates` 맞춤 | 대화 중 모델이 글쓰기를 제안·시작하는 도구 |
 | 관리 `/chat/insights/`(소유자), 공개 `/insights/`(noindex) | 새 서버·새 포트·새 launchd, 외부 CLI 호출 |
 
@@ -138,7 +138,31 @@ HTTPS 443만, 자격 증명 URL·IP 리터럴 호스트 거부. DNS 결과와 �
 | `GET /robots.txt` | 스위치 꺼짐: 기존 파일과 같다(`/insights` 막음). 켬: `/insights` 허용 + `Sitemap:` 줄 |
 | `/insights/`·`/insights/<id>` | `<title>`·`<meta robots>`·`<link rel=canonical>`·`description`·Open Graph·RSS `<link rel=alternate>`를 서버가 머리에 넣는다. 값은 모두 속성 이스케이프. 모르는 글·`members` 글은 canonical 없이 항상 noindex |
 
-**색인 스위치** `insight_schedule.indexAllowed`(기본 **꺼짐**, 관리 화면 «주제» 탭 «검색 엔진 색인 허용», `PUT /schedule`의 `indexAllowed`). 꺼짐이면 `X-Robots-Tag: noindex`·`meta robots noindex`가 그대로다. 켜면 `/insights` 페이지만 `index,follow`가 되고 API(`/api/…`)는 계속 noindex·robots 차단이다. 본문은 브라우저가 API로 채우므로(`/api/`는 robots로 막힘) 검색 엔진이 보는 것은 머리 태그뿐이다. 본문까지 보이게 하려면 서버 렌더가 필요하고 그건 이번 범위 밖이다. 켜기 전에 한 번 확인한다.
+**색인 스위치** `insight_schedule.indexAllowed`(기본 **꺼짐**, 관리 화면 «주제» 탭 «검색 엔진 색인 허용», `PUT /schedule`의 `indexAllowed`). 꺼짐이면 `X-Robots-Tag: noindex`·`meta robots noindex`가 그대로다. 켜면 `/insights` 페이지만 `index,follow`가 되고 API(`/api/…`)는 계속 noindex·robots 차단이다. 본문은 §11.2의 서버 렌더가 완성된 HTML로 응답하므로 검색 엔진이 `/api/` 없이 본문을 읽는다. 켜기 전에 한 번 확인한다.
+
+### 11.2 서버 렌더·안내 페이지·광고 자리 (2026-12-14, «검색 엔진이 본문까지 읽게»)
+
+포트폴리오 서버가 공개(`public`) 글만 완성된 HTML로 응답한다(`lib/insight-pages.mjs`, 순수). 본문 렌더는 `public/shared/insight-html.js` **한 구현**을 서버와 브라우저가 함께 쓴다(브라우저의 `insight-blocks.js`는 같은 문자열을 `<template>`에 넣어 노드로 바꾸기만 한다). 파서(`insight-render.mjs`)·허용 범위·이스케이프가 같고, 출처 링크는 https만 링크로 그리며(`rel="noopener noreferrer nofollow"`) 그 밖의 주소는 글자로 둔다. 로그인 전용·없는·내려간·검토 중 글은 서버 렌더 없이 기존 정적 페이지(noindex, canonical 없음, 상태 200)다.
+
+| 경로 | 내용 | `Cache-Control` |
+|---|---|---|
+| `/insights/<id>` | 제목·요약 머리 태그, 본문(`<h2>`·문단·목록·각주), 출처 목록, JSON-LD `Article`, AI 작성 안내문(기존 화면의 문구 그대로) | `public, max-age=300`, `ETag`(글 수정 시각·색인 스위치·광고 설정·서버 기동 시각), `If-None-Match`면 렌더 없이 304 |
+| `/insights/` | 최근 공개 글 20편씩, `?page=N`(`rel=prev/next`, 2쪽부터 자기 canonical), `?tag=`(noindex,follow) | `public, max-age=60`, 목록 해시 ETag |
+| `/insights/about` · `privacy` · `contact` | 소개, 개인정보 처리방침, 문의(`SITE_CONTACT`, 없으면 «준비 중») | `public, max-age=600` |
+| `/ads.txt` | `INSIGHT_ADS_TXT` 내용(글자 `\n`은 줄바꿈), 없으면 404 | `public, max-age=3600` |
+
+모든 `/insights` 페이지 하단에 안내 세 링크가 있다. 브라우저 스크립트(`insights.js`)는 서버가 그린 글·안내 페이지에서는 아무것도 요청하지 않고(`data-ssr` 표지), 서버가 그린 목록에서는 로그인한 계정일 때만 API로 전체 목록(로그인 전용 글 포함)을 다시 받는다. DB 읽기는 글 1회(글+출처 2질의), 목록 1회(개수+쪽 2질의), 안내 페이지 0회다.
+
+**환경변수**(모두 비어 있으면 지금과 같다):
+
+| 이름 | 뜻 |
+|---|---|
+| `SITE_CONTACT` | 문의 페이지의 연락처(메일 주소·https 주소·글, 200자) |
+| `INSIGHT_ADS_CLIENT` | `ca-pub-` + 숫자 10~20자리. 있을 때만 글 페이지 `<head>`에 애드센스 로더와 `/site/insight-ads.js`, 본문 위·아래 자리, 글 페이지 CSP 확장 |
+| `INSIGHT_ADS_SLOT_TOP` · `INSIGHT_ADS_SLOT_BOTTOM` | 광고 단위 번호(숫자 6~20자리, 선택). 없으면 그 자리는 빈 표지만 둔다 |
+| `INSIGHT_ADS_TXT` | `/ads.txt` 내용 |
+
+광고를 켜면 **공개 글 페이지에만** CSP의 `script-src`·`frame-src`·`img-src`·`connect-src`에 구글 광고 출처(`lib/insight-ads.mjs`)가 더해진다. 그 밖의 페이지(목록·안내·정적 페이지·API·관리 화면)는 서버 기본 CSP 그대로다. 관리 화면에는 광고 설정이 없다(환경변수만). 광고 심사 크롤러도 `robots.txt`를 따르므로 광고를 켤 때는 색인 스위치도 켜 두는 것이 맞다.
 
 쓰기 요청 64 KiB. 외부 커넥터 열쇠는 없다. 관리 화면에 «공개» 버튼은 없다(공개는 텔레그램 승인 한 길). 오류 응답은 `lib/error-response.mjs`.
 
