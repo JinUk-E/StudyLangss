@@ -13,10 +13,16 @@ const gate = (change = {}) => { const d = goodDraft(), head = { ...d.head, ...(c
 const failing = result => result.results.filter(r => r.level === 'fail').map(r => r.code);
 const warning = result => result.results.filter(r => r.level === 'warn').map(r => r.code);
 
-test('a good draft passes all eleven rows of the mechanical check', () => {
+test('a good draft passes all twelve rows of the mechanical check', () => {
   const result = gate();
   assert.equal(result.ok, true, result.reasons.join('\n')); assert.deepEqual(result.warnings, []);
-  assert.deepEqual(result.results.map(r => r.code), ['length', 'format', 'citations', 'facts', 'quote_size', 'copy_overlap', 'leak_terms', 'secret_pattern', 'style', 'repetition', 'duplicate']);
+  assert.deepEqual(result.results.map(r => r.code), ['length', 'format', 'citations', 'facts', 'quote_size', 'copy_overlap', 'leak_terms', 'secret_pattern', 'style', 'repetition', 'analysis', 'duplicate']);
+});
+
+test('a summary that never interprets gets a soft analysis warning and still passes', () => {
+  const { body } = goodDraft(), flat = body.replace(/보여요|가능성이|것 같아요|뜻해요|의미해요|시사해요|해석할 수|볼 수 있어요|생각해요/g, '해요');
+  const r = gate({ body: flat }); assert.ok(r.ok, r.reasons.join('\n')); assert.ok(warning(r).includes('analysis')); assert.match(r.warnings.find(w => w.startsWith('analysis')), /자료 요약에 그쳐요/);
+  assert.ok(!warning(gate()).includes('analysis'));
 });
 
 test('length, format, citations and facts fail on their fixtures', () => {
