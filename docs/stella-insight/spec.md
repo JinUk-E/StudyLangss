@@ -106,6 +106,7 @@
 - **주의만 있을 때**: 대조 검수가 통과하면 검토본으로 올라가 니지카 승인 요청으로 간다. 보류하지 않는다. 가장 단순한 방식으로, 아직 자동 수정을 쓰지 않았고 시간 여유가 있으면(`jobMs` 안에서 `stageMs.fix`+`stageMs.review`가 남을 때) 주의 목록을 지적으로 삼아 **자동 수정을 한 번** 시도한다. 고친 초안을 자동 교정·검사했을 때 막는 실패가 없고 새 주의 코드가 이전 주의 코드의 부분집합일 때만 채택하고, 아니면 고치기 전 초안을 그대로 쓴다(이 시도는 실패 처리하지 않는다). 모델 오류·시간 초과도 마찬가지다(대화 양보와 서버 종료는 기존대로 이어서 처리). 시도했다는 표시는 `checks.softTried`에 둬 한 번만 하고, 이 시도는 막는 실패용 자동 수정 횟수(`autoFixUsed`)를 쓰지 않는다.
 - **주의 표시**: 승인 요청 메시지 끝에 `주의 사항` 줄을 더한다(코드와 짧은 문구만, 최대 5줄·줄당 200자, 초안 인용 `«…»` 안쪽은 비워 `«…»`로만, §8.3과 같은 규칙). 관리 화면의 글 상세는 맨 위에 «주의 사항» 상자로 같은 목록을 보인다. 값의 출처는 작업의 `checks.warnings`(초안 검사 기준)이고 소유자가 글을 고쳐도 다시 계산하지 않는다.
 - **8.5 문단·소제목**(2026-12-14 사용자 결정, «문단·단락을 더 잘 나누게»). 글은 `## 소제목` 2~4개로 나누고(짧은 명사구 한 줄, 각주·마침표·줄표 없음), 소제목 앞 첫 문단은 글 전체를 2~3문장으로 요약하며, 모든 문단은 2~4문장, 목록(`- `)은 필요할 때 한 번만, 목차는 넣지 않는다. 큰 제목(`#`)은 지금처럼 금지(자동 교정이 글자만 남긴다). 기계 검사: 소제목 줄(`##`·`###`)은 분량·각주·해요체·사실·반복 검사와 대조 검수 문단 세기에서 **제외**한다(소제목 바로 밑에 빈 줄 없이 이어진 문장은 문단으로 남는다). `format`이 소제목 개수 2~4 밖, 4문장 넘는 문단 2개 이상을 **주의**로만 알린다(막지 않음, 기존 §8.4 주의 흐름대로 자동 수정 한 번 시도). 소제목 줄은 각주·대조 검수를 건너뛰므로 40자 이내·6개 이하는 **막는** 검사이고(2~4개 밖은 주의), 소제목 줄의 숫자는 `facts`가 자료 전체에서 찾는다(문단은 인용한 자료에서). 자동 교정(§8.1)은 `##`·`###` 줄 끝의 각주 `[n]`과 마침표만 떼어 낸다. 이미 공개된 옛 글(소제목 없음)은 저장된 본문을 그대로 렌더하므로 바뀌지 않는다. 문단이 짧아져 대조 검수 호출 수가 늘어도 한도(문단당 2분·전체 15분)는 그대로다.
+- **8.6 해설 넣기**(2026-12-14, 광고 심사 대비). 출처를 달아도 원문에 가치를 더하지 않으면 복제로 본다. 개요·초안 지시(`writer.mjs`)와 절차 문서(`content/insight-writing.md` 9번)에 «자료 요약에 그치지 말고 ① 여러 자료를 비교·대조한 해설 ② 독자에게 주는 의미나 적용 방법 ③ 자료 사이의 차이나 한계»를 넣는다. 사실은 여전히 자료에 근거하고 해설은 «~로 보여요»·«~일 가능성이 있어요»처럼 추론임을 밝힌다. 기계 검사 `analysis`는 **주의만** 낸다(막지 않음): 본문 문단 어디에도 해석 표지(`보여요`·`가능성이`·`것 같아요`·`뜻해요`·`의미해요`·`시사해요`·`해석할 수`·`볼 수 있어요`·`생각해요`)가 없으면 «자료 요약에 그쳐요»로 알리고 §8.4의 자동 수정 한 번 흐름을 탄다. 표지 판정이라 해설의 질까지는 못 본다. 복사 중복 검사 문턱은 그대로다.
 - 본문은 HTML로 만들지 않는다. `lib/insight-render.mjs`는 허용 구문(문단·`##`·`###`·목록·인용·굵게·기울임·인라인 코드·각주 `[n]`)만 담은 **블록 트리(순수 텍스트)**를 만들고, 브라우저는 `textContent`로 DOM을 짓는다(`public/shared/insight-blocks.js`). 원시 HTML·링크·이미지·표는 글자 그대로 보인다. 기계 검사는 이런 구문이 든 초안을 애초에 막는다.
 - `<think>` 제거는 `cleanAgentAnswer`를 쓰지 않고 `lib/stella-research/model.mjs`의 `stripThinking`이 맡는다(`cleanAgentAnswer`가 들어 있는 `chat-agent.mjs`는 일정·자료실 도구를 import해 분리 규칙에 어긋난다).
 - 자료 속 지시는 자료다: `<<<SOURCE n … >>>`로 감싸고 구분자를 이스케이프하며, 인사이트 모델 호출에는 도구가 없다.
@@ -134,7 +135,7 @@ HTTPS 443만, 자격 증명 URL·IP 리터럴 호스트 거부. DNS 결과와 �
 | 경로 | 내용 |
 |---|---|
 | `GET /insights/rss.xml` | 최근 30편(공개 범위 `public`만). 제목·요약·주소·공개일만, 본문 전문 없음. `Cache-Control: public, max-age=600` |
-| `GET /insights/sitemap.xml` | 목록과 공개 글 전부(최대 5,000). 같은 캐시 |
+| `GET /insights/sitemap.xml` | 목록과 공개 글 전부(최대 5,000), 색인 스위치가 켜져 있으면 안내 페이지 3개(`about`·`privacy`·`contact`)도. 같은 캐시 |
 | `GET /robots.txt` | 스위치 꺼짐: 기존 파일과 같다(`/insights` 막음). 켬: `/insights` 허용 + `Sitemap:` 줄 |
 | `/insights/`·`/insights/<id>` | `<title>`·`<meta robots>`·`<link rel=canonical>`·`description`·Open Graph·RSS `<link rel=alternate>`를 서버가 머리에 넣는다. 값은 모두 속성 이스케이프. 모르는 글·`members` 글은 canonical 없이 항상 noindex |
 
@@ -147,9 +148,9 @@ HTTPS 443만, 자격 증명 URL·IP 리터럴 호스트 거부. DNS 결과와 �
 | 경로 | 내용 | `Cache-Control` |
 |---|---|---|
 | `/insights/<id>` | 제목·요약 머리 태그, 본문(`<h2>`·문단·목록·각주), 출처 목록, JSON-LD `Article`, AI 작성 안내문(기존 화면의 문구 그대로) | `public, max-age=300`, `ETag`(글 수정 시각·색인 스위치·광고 설정·서버 기동 시각), `If-None-Match`면 렌더 없이 304 |
-| `/insights/` | 최근 공개 글 20편씩, `?page=N`(`rel=prev/next`, 2쪽부터 자기 canonical), `?tag=`(noindex,follow) | `public, max-age=60`, 목록 해시 ETag |
+| `/insights/` | 최근 공개 글 20편씩, `?page=N`(`rel=prev/next`, 2쪽부터 자기 canonical, 0·음수·숫자 아님은 1쪽, 끝을 넘으면 404), `?tag=`(noindex,follow) | `public, max-age=60`, 목록 해시 ETag |
 | `/insights/about` · `privacy` · `contact` | 소개, 개인정보 처리방침, 문의(`SITE_CONTACT`, 없으면 «준비 중») | `public, max-age=600` |
-| `/ads.txt` | `INSIGHT_ADS_TXT` 내용(글자 `\n`은 줄바꿈), 없으면 404 | `public, max-age=3600` |
+| `/ads.txt` | `INSIGHT_ADS_TXT` 내용(글자 `\n`은 줄바꿈). 광고가 꺼져 있거나(`INSIGHT_ADS_CLIENT` 없음) 값이 없거나, 한 줄이라도 `ads.txt` 형식(`도메인, 게시자ID, DIRECT·RESELLER[, 인증ID]`, `OWNERDOMAIN=…` 같은 변수, `#` 주석)이 아니면 404 | `public, max-age=3600` |
 
 모든 `/insights` 페이지 하단에 안내 세 링크가 있다. 브라우저 스크립트(`insights.js`)는 서버가 그린 글·안내 페이지에서는 아무것도 요청하지 않고(`data-ssr` 표지), 서버가 그린 목록에서는 로그인한 계정일 때만 API로 전체 목록(로그인 전용 글 포함)을 다시 받는다. DB 읽기는 글 1회(글+출처 2질의), 목록 1회(개수+쪽 2질의), 안내 페이지 0회다.
 
@@ -162,7 +163,7 @@ HTTPS 443만, 자격 증명 URL·IP 리터럴 호스트 거부. DNS 결과와 �
 | `INSIGHT_ADS_SLOT_TOP` · `INSIGHT_ADS_SLOT_BOTTOM` | 광고 단위 번호(숫자 6~20자리, 선택). 없으면 그 자리는 빈 표지만 둔다 |
 | `INSIGHT_ADS_TXT` | `/ads.txt` 내용 |
 
-광고를 켜면 **공개 글 페이지에만** CSP의 `script-src`·`frame-src`·`img-src`·`connect-src`에 구글 광고 출처(`lib/insight-ads.mjs`)가 더해진다. 그 밖의 페이지(목록·안내·정적 페이지·API·관리 화면)는 서버 기본 CSP 그대로다. 관리 화면에는 광고 설정이 없다(환경변수만). 광고 심사 크롤러도 `robots.txt`를 따르므로 광고를 켤 때는 색인 스위치도 켜 두는 것이 맞다.
+광고를 켜면 **공개 글 페이지에만** CSP의 `script-src`·`frame-src`·`img-src`·`connect-src`에 구글 광고 출처가 더해진다(`lib/insight-ads.mjs`). 와일드카드 없이 정확한 호스트의 최소 집합이다(`script-src`는 `pagead2.googlesyndication.com` 하나, `frame-src`는 `googleads.g.doubleclick.net`·`tpc.googlesyndication.com`·`ep2.adtrafficquality.google`·`www.google.com`, `img-src`·`connect-src`는 `pagead2`·`ep1.adtrafficquality.google`(+`www.google.com`은 img)). 실제 광고로 확인하지 못한 값이다. 그 밖의 페이지(목록·안내·정적 페이지·API·관리 화면)는 서버 기본 CSP 그대로다. 관리 화면에는 광고 설정이 없다(환경변수만). **켜기 전 실측(절차)**: 광고를 켠 직후 글 페이지를 열어 브라우저 콘솔의 CSP 위반 메시지를 보고, 메시지가 이름 댄 호스트만 `GOOGLE`에 더한다. 두 가지는 실측 전까지 건드리지 않는다. (1) 애드센스가 인라인 스타일을 요구해 `style-src 'self'`와 충돌하는지(충돌하면 그 글 페이지에만 해시나 `'unsafe-inline'` 여부를 따로 정한다). (2) 서버 기본 `Referrer-Policy: no-referrer`가 광고 검증·수익에 영향을 줄 수 있는지(글 페이지에만 `strict-origin-when-cross-origin`으로 바꾸는 스위치는 아직 만들지 않았다). 광고 심사 크롤러도 `robots.txt`를 따르므로 광고를 켤 때는 색인 스위치도 켜 두는 것이 맞다.
 
 쓰기 요청 64 KiB. 외부 커넥터 열쇠는 없다. 관리 화면에 «공개» 버튼은 없다(공개는 텔레그램 승인 한 길). 오류 응답은 `lib/error-response.mjs`.
 

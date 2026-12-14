@@ -10,7 +10,7 @@ import { createInsightsStore } from '../lib/insights-store.mjs';
 import { parseBody } from '../lib/insight-render.mjs';
 import { blocksHtml, sourcesHtml, esc } from '../public/shared/insight-html.js';
 import { adsConfig, adsTxt, cspWithAds } from '../lib/insight-ads.mjs';
-import { jsonLdScript } from '../lib/insight-pages.mjs';
+import { jsonLdScript, postMain, listMain } from '../lib/insight-pages.mjs';
 
 const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const SAMPLES = {
@@ -48,6 +48,11 @@ test('server and browser share one renderer: same tree, same structure as the DO
   const hostile = blocksHtml(parseBody(SAMPLES.hostile));
   assert.ok(!/<script|<img|<b>|<h1>|<a href="https:\/\/evil|<a href="javascript|onerror=alert\(1\)>/.test(hostile), hostile);
 });
+test('a broken date never breaks a page', () => {
+  const post = { id: 'p1', title: 't', summary: 's', tags: [], blocks: [], sources: [], publishedAt: 'not a date' };
+  assert.doesNotThrow(() => postMain({ post, ads: null })); assert.doesNotThrow(() => listMain({ items: [{ ...post }], page: 1, pages: 1, tag: null }));
+  assert.doesNotThrow(() => postMain({ post: { ...post, publishedAt: null }, ads: null }));
+});
 test('JSON-LD cannot close its script tag and carries the required fields', () => {
   const post = { id: 'p1', title: '</script><script>alert(1)</script> & \u2028', summary: '요약 "x"', publishedAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z' };
   const html = jsonLdScript({ origin: 'https://site.example', post });
@@ -58,9 +63,13 @@ test('JSON-LD cannot close its script tag and carries the required fields', () =
 test('ads settings: only a well-formed publisher id turns them on; the CSP gains origins only where ads need them', () => {
   assert.equal(adsConfig({}), null); assert.equal(adsConfig({ INSIGHT_ADS_CLIENT: 'pub-123' }), null); assert.equal(adsConfig({ INSIGHT_ADS_CLIENT: 'ca-pub-12345678901234"><script>' }), null);
   assert.deepEqual(adsConfig({ INSIGHT_ADS_CLIENT: 'ca-pub-1234567890123456', INSIGHT_ADS_SLOT_TOP: '1234567890', INSIGHT_ADS_SLOT_BOTTOM: 'x"' }), { client: 'ca-pub-1234567890123456', top: '1234567890', bottom: null });
-  assert.equal(adsTxt({}), null); assert.equal(adsTxt({ INSIGHT_ADS_TXT: 'a, b, DIRECT\\nc, d, DIRECT' }), 'a, b, DIRECT\nc, d, DIRECT\n');
+  const ON = { INSIGHT_ADS_CLIENT: 'ca-pub-1234567890123456' }, record = 'google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0';
+  assert.equal(adsTxt({}), null); assert.equal(adsTxt({ ...ON }), null); assert.equal(adsTxt({ INSIGHT_ADS_TXT: record }), null, 'ads off: no ads.txt');
+  assert.equal(adsTxt({ ...ON, INSIGHT_ADS_TXT: `# 주석\\n${record}\\nexample.com, 123, RESELLER\\nOWNERDOMAIN=site.example` }), `# 주석\n${record}\nexample.com, 123, RESELLER\nOWNERDOMAIN=site.example\n`);
+  for (const bad of ['<script>alert(1)</script>', 'google.com, pub-1, MAYBE', 'hello world', `${record}\\nnot a line`, 'google.com pub-1 DIRECT']) assert.equal(adsTxt({ ...ON, INSIGHT_ADS_TXT: bad }), null, bad);
   const csp = cspWithAds(DEFAULT_CSP), directive = name => csp.split('; ').find(p => p.startsWith(name + ' '));
   for (const name of ['script-src', 'frame-src', 'img-src', 'connect-src']) assert.match(directive(name), /googlesyndication|doubleclick/, name);
+  assert.ok(!/\*/.test(csp.slice(csp.indexOf('script-src'))), 'no wildcard hosts'); assert.ok(!csp.includes('googletagservices'));
   assert.ok(directive('script-src').startsWith("script-src 'self' ") && directive('img-src').includes('blob:'));
   for (const name of ['default-src', 'style-src', 'frame-ancestors', 'base-uri', 'form-action']) assert.equal(directive(name), DEFAULT_CSP.split('; ').find(p => p.startsWith(name + ' ')), name + ' unchanged');
 });
@@ -160,6 +169,10 @@ test('list page: public posts only, 20 per page, ?page= links, tag filter is noi
   const tagged = await text(off, '/insights/?tag=' + encodeURIComponent('홀')); assert.match(tagged, /<meta name="robots" content="noindex,follow">/); assert.ok(!tagged.includes('목록 글 0<'));
   const res = await get(off, '/insights/'); assert.equal(res.headers.get('cache-control'), 'public, max-age=60'); assert.equal((await get(off, '/insights/', { 'If-None-Match': res.headers.get('etag') })).status, 304);
   assert.match(first, /data-ssr="list"/);
+  assert.equal(await text(off, '/insights/?page=0'), first); assert.equal(await text(off, '/insights/?page=-3'), first);
+  for (const past of ['/insights/?page=99', '/insights/?page=3']) { const r = await get(off, past); assert.equal(r.status, 404, past); }
+  assert.match(tagged, /<a href="\/insights\/" aria-current="true">홀<\/a>/); assert.doesNotMatch(tagged, /aria-pressed/);
+  assert.equal((await get(off, '/insights/?tag=' + encodeURIComponent('없는태그'))).status, 200, 'an empty first page is not a missing page');
 });
 
 test('guide pages: about, privacy, contact, linked from every page, plain Korean without dashes or emoji', async () => {
@@ -210,11 +223,13 @@ test('the index switch still decides: off keeps noindex and the robots block, on
   const post = publish({ title: '색인 시험' });
   const offRes = await get(off, `/insights/${post.id}`), offHtml = await offRes.text();
   assert.equal(offRes.headers.get('x-robots-tag'), 'noindex, nofollow'); assert.match(offHtml, /content="noindex,nofollow"/); assert.match(await text(off, '/robots.txt'), /Disallow: \/insights/);
+  assert.doesNotMatch(await text(off, '/insights/sitemap.xml'), /\/insights\/(about|privacy|contact)</, 'switch off: the sitemap lists no guide pages');
   store.setSchedule({ indexAllowed: true });
   try {
     const onRes = await get(off, `/insights/${post.id}`); assert.equal(onRes.headers.get('x-robots-tag'), null); assert.match(await onRes.text(), /content="index,follow"/);
     assert.notEqual(onRes.headers.get('etag'), offRes.headers.get('etag'));
     assert.match(await text(off, '/insights/about'), /content="index,follow"/);
+    const map = await text(off, '/insights/sitemap.xml'); for (const kind of ['about', 'privacy', 'contact']) assert.ok(map.includes(`/insights/${kind}</loc>`), kind);
     const robots = await text(off, '/robots.txt'); assert.match(robots, /Allow: \/insights/); assert.match(robots, /Disallow: \/api\//);
     assert.equal((await get(off, '/api/portfolio/insights/public')).headers.get('x-robots-tag'), 'noindex, nofollow');
   } finally { store.setSchedule({ indexAllowed: false }); }
