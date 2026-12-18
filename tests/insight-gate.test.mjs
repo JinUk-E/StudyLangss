@@ -13,10 +13,10 @@ const gate = (change = {}) => { const d = goodDraft(), head = { ...d.head, ...(c
 const failing = result => result.results.filter(r => r.level === 'fail').map(r => r.code);
 const warning = result => result.results.filter(r => r.level === 'warn').map(r => r.code);
 
-test('a good draft passes all twelve rows of the mechanical check', () => {
+test('a good draft passes all thirteen rows of the mechanical check', () => {
   const result = gate();
   assert.equal(result.ok, true, result.reasons.join('\n')); assert.deepEqual(result.warnings, []);
-  assert.deepEqual(result.results.map(r => r.code), ['length', 'format', 'citations', 'facts', 'quote_size', 'copy_overlap', 'leak_terms', 'secret_pattern', 'style', 'repetition', 'analysis', 'duplicate']);
+  assert.deepEqual(result.results.map(r => r.code), ['length', 'format', 'citations', 'facts', 'quote_size', 'copy_overlap', 'rule_echo', 'leak_terms', 'secret_pattern', 'style', 'repetition', 'analysis', 'duplicate']);
 });
 
 test('a summary that never interprets gets a soft analysis warning and still passes', () => {
