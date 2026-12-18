@@ -188,3 +188,9 @@ test('copy_overlap reports every copied place, one per line, with the matching 4
   const wrong = gate({ body: body.replace('38퍼센트', '57퍼센트').replace('## 숫자로 본 흐름', '## 2031년의 전망') }).results.find(r => r.code === 'facts');
   assert.deepEqual(wrong.spots, [{ para: 2, token: '57' }, { heading: true, token: '2031' }]);
 });
+
+test('two copied places in one line are both reported', () => {
+  const { body } = goodDraft(), [, two, three] = pack().map(s => s.text);
+  const line = body.replace('필요해요 [2].', `필요해요 [2]. ${two.slice(0, 50)} [2]. ${three.slice(0, 50)} [3].`);
+  assert.equal(gate({ body: line }).results.find(r => r.code === 'copy_overlap').spots.length, 2);
+});

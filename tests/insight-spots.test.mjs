@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { findSpots, applySpotFixes, pruneSpots, prunedWarning } from '../lib/insight/spots.mjs';
 import { LIMITS } from '../lib/stella-research/limits.mjs';
 import { bodyParagraphs } from '../lib/insight-render.mjs';
+import { autoCorrect } from '../lib/insight/autocorrect.mjs';
 
 // A small body with known sentences. Every paragraph cites a footnote; the first one is the summary before the first heading.
 const S1 = '이 글은 로컬 모델이 가까워진 이유를 자료로 정리해요 [1].', S2 = '그래서 천천히 살펴볼게요 [1].';
@@ -92,4 +93,19 @@ test('model fixes: a plain cited sentence goes in; a wrong footnote, two sentenc
 
 test('the caution line counts the removed sentences by code', () => {
   assert.equal(prunedWarning([{ code: 'copy_overlap', para: 2, chars: 20 }, { code: 'unsupported', para: 3, chars: 30 }, { code: 'unsupported', para: 5, chars: 12 }]), 'pruned: 검사에 걸린 문장 3개를 뺐어요(copy_overlap 1, unsupported 2)');
+});
+
+test('a heading with no blank line around it is separated mechanically first, so editing sentences keeps the order of the post', () => {
+  const raw = `${S1} ${S2}\n## 첫째 소제목\n${A1} ${A2}\n## 둘째 소제목\n${B1} ${B2}\n${C1} ${C2}`;
+  const fixed = autoCorrect({ head: { title: 't', summary: 's', tags: [] }, body: raw });
+  assert.ok(fixed.fixes.includes('heading_gap')); assert.equal(fixed.body, `${S1} ${S2}\n\n## 첫째 소제목\n\n${A1} ${A2}\n\n## 둘째 소제목\n\n${B1} ${B2}\n${C1} ${C2}`);
+  assert.equal(autoCorrect({ head: { title: 't', summary: 's', tags: [] }, body: fixed.body }).fixes.includes('heading_gap'), false);
+  const [spot] = spotsFor(A2, fixed.body), out = applySpotFixes(fixed.body, [spot], [{ id: spot.id, text: '현장의 이야기를 풀어 쓴 문장이에요 [2].' }]);
+  assert.equal(out, fixed.body.replace(A2, '현장의 이야기를 풀어 쓴 문장이에요 [2].'));
+});
+
+test('a fix may not grow far beyond the sentence it replaces', () => {
+  const [spot] = spotsFor(A2), long = `${'아주 길게 풀어 쓴 설명이에요 '.repeat(8)}[2].`;
+  assert.ok(long.length < LIMITS.spot.sentenceChars && long.length > A2.length * 1.5);
+  assert.equal(applySpotFixes(body, [spot], [{ id: spot.id, text: long }]), body);
 });

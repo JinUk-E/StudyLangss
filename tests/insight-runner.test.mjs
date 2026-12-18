@@ -324,3 +324,15 @@ test('a redraft by the owner clears the sentence counters', async () => {
   const again = store.redraft(job.id, '');
   assert.equal(again.spotFixUsed, 0); assert.equal(again.pruneUsed, 0); assert.equal(again.checks, null);
 });
+
+test('a whole flagged paragraph is not rewritten: it goes straight to the removal and its characters count', async () => {
+  const MARK = '장점으로 가장 자주 나오는 이야기는', seen = [];
+  const flag = JSON.stringify({ claims: [{ sentence: '전혀 다른 지어낸 이야기 zzz qqq', sourceIds: [2], support: 'no' }], invented: [], private: [] });
+  const upstream = fakeUpstream({ script: { review: (signal, messages) => messages[1].content.includes(MARK) ? flag : undefined } }), job = queue();
+  const original = store.updateJob; store.updateJob = (id, patch) => { if (patch.step === 'prune') seen.push(patch.checks); return original(id, patch); };
+  try { await make(upstream).tick(); } finally { store.updateJob = original; }
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(spotCalls(upstream).length, 0); assert.equal(done.spotFixUsed, 0); assert.equal(done.pruneUsed, 1);
+  assert.ok(done.checks.spot.pruned[0].chars > 100); assert.ok(!JSON.parse(done.draft).body.includes(MARK));
+  assert.equal(seen.length, 1); assert.equal(seen[0].ok, false); assert.equal(seen[0].recheck, true);   // a half-finished check can never read as passed
+});

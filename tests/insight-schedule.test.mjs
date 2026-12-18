@@ -473,11 +473,20 @@ test('follow-up: tries with no news do not use up the day, and the one that is w
   assert.equal(await refusing.tick(), null);
 });
 
-test('follow-up: switching the schedule off stops it; manual and chat jobs never move on to another topic', async () => {
+test('follow-up: switching the schedule off in the middle of a round ends it with its one line and no new try; manual jobs never move on', async () => {
   const s = round(); await s.tick(); noNews(attemptsOf(NINE)[0]);
-  store.setSchedule({ enabled: false, ...DAILY }); assert.equal(await s.tick(), null); assert.equal(attemptsOf(NINE).length, 1);
+  store.setSchedule({ enabled: false, ...DAILY });
+  assert.equal(await s.tick(), 'skipped_news'); assert.equal(attemptsOf(NINE).length, 1); assert.deepEqual(notices, [{ kind: 'skipped_news', topics: ['주제 A'], next: null }]);
+  assert.equal(await s.tick(), null); assert.equal(notices.length, 1);
   const manual = store.createJob({ topicId: 1, topicText: '주제 A', trigger: 'web', requestKey: 'web:manual-news' }).job; store.setState(manual.id, 'failed', { failure: 'no_news' });
   assert.equal(jobsOf('schedule').length, 1);
+});
+
+test('follow-up: the round is the one of the last result, so changing the times in the middle of it does not lose it', async () => {
+  const s = round(); await s.tick(); noNews(attemptsOf(NINE)[0]);
+  store.setSchedule({ enabled: true, days: DAILY.days, times: ['10:00', '15:00', '21:00'] });   // moves lastSlot
+  assert.notEqual(store.getSchedule().lastSlot, NINE);
+  assert.match(await s.tick(), /^queued:/); assert.equal(attemptsOf(NINE).length, 2); assert.equal(attemptsOf(NINE)[1].topicText, '주제 B');
 });
 
 test('nextAttempt and pickTopic are pure: wait, done, retry and gave_up, and a topic list that can leave topics out', () => {
