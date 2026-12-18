@@ -5,6 +5,7 @@ import { runReview } from '../lib/insight/review.mjs';
 import { findSpots, isUncitedSentence } from '../lib/insight/spots.mjs';
 import { draftMessages, spotMessages } from '../lib/insight/writer.mjs';
 import { bodyParagraphs } from '../lib/insight-render.mjs';
+import { autoCorrect } from '../lib/insight/autocorrect.mjs';
 import { createLeakGuard } from '../lib/stella-research/leak-guard.mjs';
 import { goodDraft, pack, fakeUpstream } from './fixtures/insight-fixture.mjs';
 
@@ -98,4 +99,30 @@ test('writing instructions: footnotes only on facts, at least one fact sentence 
   assert.ok(task(draftMessages({ topic, outline, packText: 'x' })).includes('요약 문단을 포함해 모든 문단에 각주 단 사실 문장이 하나 이상') && task(draftMessages({ topic, outline, packText: 'x' })).includes('자료에 없는 숫자·고유명사·날짜를 넣지 않아요'));
   const spot = task(spotMessages({ topic, spots: [{ id: 1, kind: 'sentence', sentence: 's', hint: 'h', paragraph: 'p', cites: [] }], pack: pack() }));
   assert.ok(spot.includes('사실 문장이므로') && spot.includes('각주를 피하는 일은 하지 않아요'));
+});
+
+test('footnote spellings are normalised before the checks, and a double space before a footnote keeps it with its sentence', () => {
+  const fixed = autoCorrect({ head: goodDraft().head, body: '첫 문장이에요 ［1］. 둘째 문장이에요 [1, 2]. 셋째 문장이에요 [3，4].' });
+  assert.equal(fixed.body, '첫 문장이에요 [1]. 둘째 문장이에요 [1][2]. 셋째 문장이에요 [3][4].'); assert.ok(fixed.fixes.includes('footnote'));
+  assert.equal(autoCorrect({ head: goodDraft().head, body: '그대로예요 [1].' }).fixes.includes('footnote'), false);
+  assert.equal(isUncitedSentence('앞 문장이에요.  [1] 뒤 문장이에요.', '앞 문장이에요.'), false);
+});
+
+test('an uncited «no» with a digit or a quotation mark blocks; a pure interpretation «no» or «partial» is dropped', async () => {
+  const body = goodDraft().body, target = '이런 접근은 숫자보다 맥락을 함께 보라는 제안으로 읽혀요';
+  const make = (sentence, support) => (s, m) => paragraphOf(m).includes(target) ? JSON.stringify({ claims: [{ sentence, sourceIds: [1], support }], invented: [], private: [] }) : JSON.stringify({ claims: [], invented: [], private: [] });
+  const withSentence = extra => body.replace(`${target} [1].`, `${target} [1]. ${extra}`);
+  const num = 'X사는 3배 늘 것으로 보여요.', quote = '한 연구자는 “곧 끝난다”고 말할 것 같아요.', plain = '앞으로 더 쉬워질 것으로 보여요.';
+  for (const [sentence, support, verdict] of [[num, 'no', 'block'], [quote, 'no', 'block'], [plain, 'no', 'pass'], [num, 'partial', 'pass'], [plain, 'partial', 'pass']]) {
+    const result = await review(withSentence(sentence), make(sentence.replace(/\.$/, ''), support));
+    assert.equal(result.verdict, verdict, `${sentence} ${support}`);
+  }
+});
+
+test('an old stored verdict with a partial claim on an uncited sentence is cleaned when it is reused', async () => {
+  const body = goodDraft().body, ps = paragraphs(body);
+  const uncited = ps.map(p => p.split(SENTENCE_END).find(s => !hasNote(s))).find(Boolean), host = ps.find(p => p.includes(uncited));
+  const previous = ps.map(text => ({ text, verdict: { claims: text === host ? [{ sentence: strip(uncited), sourceIds: [1], support: 'partial' }] : [], invented: [], private: [] } }));
+  const result = await review(body, () => { throw new Error('no model call expected'); }, { previous });
+  assert.equal(result.verdict, 'pass'); assert.ok(result.verdicts.every(v => v.verdict.claims.length === 0));
 });
