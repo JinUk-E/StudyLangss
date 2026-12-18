@@ -85,6 +85,7 @@
 - 모델: 작성 `STELLA_INSIGHT_MODEL`(기본 `qwen3.8:27b`, `num_ctx` 40960·`num_predict` 8192, `think:false`), 대조 검수 `STELLA_INSIGHT_REVIEW_MODEL`(기본 `gemma4:12b`, 작성과 다른 계열을 권하지만 코드는 계열을 가정하지 않아 같은 이름을 줘도 동작한다). 도구 호출 없음. 공급자에 호출별 `options`를 넘기는 선택 인자를 더했다.
 - 절차 문서: `content/insight-writing.md`. 순서는 논점 한 문장 → 도입·사실(각주)·해석·남은 질문·한 줄 정리, 해요체 1,200~5,000자(목표 2,500~3,500자).
 - 기계 검사 10종(`lib/insight/gate.mjs`, 순수): `length` `format` `citations` `facts` `quote_size` `copy_overlap` `leak_terms` `secret_pattern` `style` `repetition`(+최근 90일 출처 중복).
+- `facts`의 숫자 토큰은 **숫자로 끝난다**(2026-12-18, 12-16 11시 작업 `$947,730,` 오탐 수정). 숫자 뒤의 쉼표·마침표는 문장 구두점이라 토큰에 넣지 않는다(`947,730,` → `947,730`, `2026.` → `2026`). 천 단위 쉼표(`1,476,000`)와 소수·범위(`2.1~2.6`)는 그대로 비교하고 기준은 낮추지 않는다. 문단과 소제목 줄이 같은 정규식(`NUMBER`)을 쓰고, 이유 문구(`detail`)에도 정리된 토큰만 나온다.
 - 대조 검수(`lib/insight/review.mjs`): gemma가 문단 하나와 그 문단이 인용한 출처 발췌만 보고 JSON으로 판정. `no`·`invented`·`private`가 있으면 `block`, 문단 `partial`이 30% 넘으면 `fix`. 형식 오류는 한 번 다시, 그래도면 `held(review_unparsable)`.
 - 검사·검수의 **막는 실패**는 자동 수정 1회, 또 실패하면 `held(check_failed)` + 니지카 보고(§8.3). **주의**만 있으면 보류하지 않는다(§8.4).
 - 분량은 본문 1,200~5,000자가 허용 범위(`LIMITS.body.min/max`), 목표는 2,500~3,500자(`targetMin/targetMax`, 작성 지시에 넣는다). 허용 범위 밖이면 막고, 범위 안이지만 목표 밖이면 주의다.

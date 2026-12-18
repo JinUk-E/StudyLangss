@@ -156,3 +156,22 @@ test('headings skip the footnote and review checks, so they are capped: 40 chara
   const number = gate({ body: body.replace('## 숫자로 본 흐름', '## 2031년의 전망') }); assert.ok(!number.ok && number.reasons.some(r => r.startsWith('facts')));   // not in any source
   assert.ok(gate({ body: body.replace('## 숫자로 본 흐름', '## 개발자 1200명의 답') }).ok);   // 1200 is in the sources
 });
+
+// 3SCC (2026-12-16 11:00): a comma after a number is punctuation, so «$947,730,» must be found in a source that has «$947,730»
+const withFigures = text => pack().map(s => s.n === 1 ? { ...s, text: `${s.text} 연구비는 $947,730 이고 지원 인원은 1,476,000 명이며 전년 대비 2.1~2.6배 늘었다.` } : s);
+const figures = sentence => { const { body } = goodDraft(); return body.replace(/^(요즘 로컬.*)$/m, `$1\n\n${sentence} [1]`); };
+const factsOf = result => result.results.find(r => r.code === 'facts');
+
+test('numbers followed by a comma or period match the source (3SCC reproduction)', () => {
+  const r = gate({ pack: withFigures(), body: figures('연구비는 $947,730, 지원 인원은 1,476,000, 늘어난 폭은 2.1~2.6배 정도라고 해요.') });
+  assert.equal(factsOf(r).level, 'pass', factsOf(r).detail);
+  const dot = gate({ pack: withFigures(), body: figures('이 조사는 2025년 이후의 흐름이고 인원은 1,476,000.') });
+  assert.equal(factsOf(dot).level, 'pass', factsOf(dot).detail);
+});
+
+test('a trailing period or an unknown number still fails with a clean token in the detail', () => {
+  const { body } = goodDraft();
+  const wrong = gate({ pack: withFigures(), body: figures('연구비는 $41,730, 지원 인원은 1,476,000.') });
+  assert.equal(factsOf(wrong).level, 'fail'); assert.match(factsOf(wrong).detail, /41,730/); assert.doesNotMatch(factsOf(wrong).detail, /41,730,|1,476,000/);
+  const year = gate({ body: body.replace('38퍼센트', '2026.') }); assert.equal(factsOf(year).level, 'fail'); assert.doesNotMatch(factsOf(year).detail, /2026\./);
+});
