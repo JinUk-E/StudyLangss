@@ -100,3 +100,24 @@ test('a rule_echo sentence is a sentence-level spot', () => {
   assert.deepEqual(spots.map(s => [s.kind, s.codes[0]]), [['sentence', 'rule_echo']]);
   assert.ok(spots[0].sentence.startsWith('발행일이'));
 });
+
+// ---- review fixes of §8.9
+test('a flag is matched as a whole number or word, not inside a longer one; a one-character flag is never dropped', async () => {
+  const text = pack().map(s => s.n === 1 ? { ...s, text: `${s.text} 2025년에 38퍼센트가 said 했다. 3.5년도 있다.` } : s);
+  const result = await review(goodDraft().body, flag(['5년', '8퍼센트', '3', 'ai', '38퍼센트', '2025년']), { pack: text });
+  assert.deepEqual(result.verdicts.flatMap(v => v.verdict.invented), ['5년', '8퍼센트', '3', 'ai']);
+});
+
+test('a full-width number still blocks, and a Latin name no source holds blocks while a Korean plain word only grades', async () => {
+  assert.equal((await review(goodDraft().body, flag(['３７년']))).verdict, 'block');
+  assert.equal((await review(goodDraft().body, flag(['GPU']))).verdict, 'block');
+  assert.equal((await review(goodDraft().body, flag(['사무실']))).verdict, 'pass');
+  const held = pack().map(s => s.n === 3 ? { ...s, text: `${s.text} GPU 이야기.` } : s);
+  assert.equal((await review(goodDraft().body, flag(['GPU']), { pack: held })).verdict, 'pass');
+});
+
+test('ordinary sentences with the same key words as a rule pass; the #5E85 sentence and a quoted one are caught', () => {
+  for (const ok of ['최근 발행일 기준으로 보면 이 매체는 휴간 없이 매주 글을 냈어요 [1].', '연말 발행일이 최근 몇 년 사이 앞당겨졌다고 해요 [1].', '이 설명서는 해요체 문장으로 쓰여 있어서 읽기 편해요 [2].', '각주를 다는 습관은 독자와의 약속으로 이어진다고 해요 [2].']) assert.equal(gate(ok).level, 'pass', ok);
+  assert.equal(gate(ECHO).level, 'fail');
+  assert.equal(gate('발행일이 확인되지 않은 자료는 “최근”으로 단정하지 않는 것이 좋아요 [5].').level, 'fail');
+});
