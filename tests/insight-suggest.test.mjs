@@ -248,13 +248,13 @@ test('without time for a fix the warnings go straight to review, with no extra m
   assert.equal(store.getJob(job.id).state, 'stored'); assert.equal(fixCalls(upstream).length, 0); assert.ok(store.getJob(job.id).checks.warnings.length);
 });
 
-test('a blocking failure still gets the ordinary automatic fix and then holds; warnings ride along in its instructions', async () => {
-  const blocked = { head: goodDraft().head, body: goodDraft().body.replace('38퍼센트', '57퍼센트') + '\n\n멋져요 🎉 [1].' };
+test('a blocking failure of the whole post still gets the ordinary automatic fix and then holds; warnings ride along in its instructions', async () => {
+  const blocked = { head: goodDraft().head, body: goodDraft().body + '\n\n<b>굵게</b> [1].\n\n멋져요 🎉 [1].' };
   const upstream = fakeUpstream({ draft: draftText(blocked) }), job = queue();
   await runnerFor(upstream).tick();
   const done = store.getJob(job.id);
   assert.equal(done.state, 'held'); assert.equal(done.failure, 'check_failed'); assert.equal(done.autoFixUsed, 1); assert.equal(fixCalls(upstream).length, 1);
-  assert.ok(fixCalls(upstream)[0].messages[1].content.includes('facts:') && fixCalls(upstream)[0].messages[1].content.includes('style:'));
+  assert.ok(fixCalls(upstream)[0].messages[1].content.includes('format:') && fixCalls(upstream)[0].messages[1].content.includes('style:'));
   assert.equal(store.listPosts().length, 0);
 });
 

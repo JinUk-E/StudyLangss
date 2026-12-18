@@ -247,3 +247,20 @@ test('search output: pure feed functions escape everything, the reader lists pub
   assert.equal(store.getSchedule().indexAllowed, false);
   assert.equal(store.setSchedule({ indexAllowed: true }).indexAllowed, true); assert.throws(() => store.setSchedule({ indexAllowed: 'yes' }), e => e.status === 400);
 });
+
+test('the sentence-step counters are added to an old database as 0 and an owner redraft puts them back to 0', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'ins-spot-')), file = join(dir, 'o.sqlite'), t = Date.parse('2026-12-18T03:00:00Z');
+  try {
+    const first = createInsightsStore({ file, clock: () => new Date(t) });
+    const job = first.createJob({ topicText: '문장 단계', trigger: 'web', requestKey: 'web:spot-abcd' }).job;
+    first.db.exec('ALTER TABLE insight_jobs DROP COLUMN spotFixUsed; ALTER TABLE insight_jobs DROP COLUMN pruneUsed'); first.close();
+    const second = createInsightsStore({ file, clock: () => new Date(t) });
+    assert.equal(second.getJob(job.id).spotFixUsed, 0); assert.equal(second.getJob(job.id).pruneUsed, 0);
+    second.setState(job.id, 'held', { failure: 'check_failed' }); second.updateJob(job.id, { spotFixUsed: 1, pruneUsed: 2, checks: { ok: false, spot: { pruned: [] } } });
+    assert.equal(second.getJob(job.id).pruneUsed, 2);
+    const again = second.redraft(job.id, '');
+    assert.equal(again.spotFixUsed, 0); assert.equal(again.pruneUsed, 0); assert.equal(again.checks, null);
+    second.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

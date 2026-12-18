@@ -77,3 +77,11 @@ test('topics with blocked words are refused before anything is created or search
   for (const text of ['BlindMaze2', 'ProjectP3', 'MoraeGames2026', 'blind maze 2 출시']) assert.equal(createLeakGuard().check(text).ok, false, text);
   assert.equal(createLeakGuard().check('스텔라와 니지카의 별빛공방 이야기, project plan').ok, true);
 });
+
+test('the sentence step is pure: spots.mjs imports only the renderer and the limits', () => {
+  const source = readFileSync(join(lib, 'insight/spots.mjs'), 'utf8');
+  const imports = [...source.matchAll(/^import[^'"]*from\s*['"]([^'"]+)['"]/gm)].map(m => m[1]).sort();
+  assert.deepEqual(imports, ['../insight-render.mjs', '../stella-research/limits.mjs']);
+  assert.ok(!/\b(await|async|fetch|setTimeout|Date\.now|Math\.random)\b/.test(source));
+  assert.ok(INSIGHT_FILES.includes('insight/spots.mjs'));
+});

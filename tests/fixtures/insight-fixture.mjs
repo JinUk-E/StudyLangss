@@ -48,6 +48,7 @@ export function fakeUpstream({ queries = ['로컬 언어 모델 동향', '로컬
       if (system.includes('사실 확인 검수자')) reply = script.review?.(signal, messages) ?? review ?? JSON.stringify({ claims: [{ sentence: '문장', sourceIds: [1], support: 'yes' }], invented: [], private: [] });
       else if (system.includes('검색어를 3~6개')) reply = script.queries?.(signal, messages) ?? JSON.stringify({ queries });
       else if (system.includes('논점 한 문장과 문단 개요')) reply = script.outline?.(signal, messages) ?? JSON.stringify(thesis === null ? { thesis: null, outline: [] } : { thesis, outline: [{ heading: '현황', points: ['조사'], sourceIds: [1] }, { heading: '주의', points: ['보안'], sourceIds: [4] }] });
+      else if (system.includes('걸린 문장을 하나씩 고쳐요')) reply = script.spot?.(signal, messages) ?? JSON.stringify({ fixes: [] });
       else if (system.includes('새 주제 후보')) reply = script.suggest?.(signal, messages) ?? JSON.stringify({ name: null });
       else reply = script.draft?.(signal, messages) ?? draft;
       reply = await reply;

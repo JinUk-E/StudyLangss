@@ -175,3 +175,16 @@ test('a trailing period or an unknown number still fails with a clean token in t
   assert.equal(factsOf(wrong).level, 'fail'); assert.match(factsOf(wrong).detail, /41,730/); assert.doesNotMatch(factsOf(wrong).detail, /41,730,|1,476,000/);
   const year = gate({ body: body.replace('38퍼센트', '2026.') }); assert.equal(factsOf(year).level, 'fail'); assert.doesNotMatch(factsOf(year).detail, /2026\./);
 });
+
+test('copy_overlap reports every copied place, one per line, with the matching 40 characters', () => {
+  const { body } = goodDraft(), [, two, three] = pack().map(s => s.text);
+  const copied = body.replace('## 사람들의 변화', `${two.slice(0, 70)} [2]\n\n## 사람들의 변화`).replace('## 해석과 남은 질문', `${three.slice(0, 70)} [3]\n\n## 해석과 남은 질문`);
+  const result = gate({ body: copied }).results.find(r => r.code === 'copy_overlap');
+  assert.equal(result.level, 'fail'); assert.equal(result.spots.length, 2);
+  assert.ok(result.spots.every(s => s.window.length === 40)); assert.ok(two.includes(result.spots[0].window) && three.includes(result.spots[1].window));
+  assert.match(result.detail, /^자료와 40자 이상 같은 문장이 있어요: «/);
+  assert.equal(gate().results.find(r => r.code === 'copy_overlap').spots, undefined);
+  // facts spots carry the paragraph number (from 1) or mark a heading
+  const wrong = gate({ body: body.replace('38퍼센트', '57퍼센트').replace('## 숫자로 본 흐름', '## 2031년의 전망') }).results.find(r => r.code === 'facts');
+  assert.deepEqual(wrong.spots, [{ para: 2, token: '57' }, { heading: true, token: '2031' }]);
+});

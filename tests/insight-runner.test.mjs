@@ -78,13 +78,13 @@ test('a failed check gets one automatic fix with the reasons; a second failure h
   assert.equal(notices.at(-1).kind, 'held'); assert.match(notices.at(-1).text, /검사/);
 });
 
-test('the cross-check can send a draft back once; an unreadable cross-check holds the job', async () => {
+test('the cross-check sends a whole-post problem (a private name) back for one automatic fix; an unreadable cross-check holds the job', async () => {
   let reviews = 0;
-  const block = JSON.stringify({ claims: [{ sentence: '지어낸 문장', sourceIds: [1], support: 'no' }], invented: [], private: [] });
+  const block = JSON.stringify({ claims: [{ sentence: '문장', sourceIds: [1], support: 'yes' }], invented: [], private: ['김철수'] });
   const upstream = fakeUpstream({ script: { review: () => (reviews++ === 0 ? block : undefined) } });
   const job = queue(); await make(upstream).tick();
   assert.equal(store.getJob(job.id).state, 'stored'); assert.equal(store.getJob(job.id).autoFixUsed, 1);
-  assert.ok(upstream.calls.find(c => c.messages[0].content.includes('아래 지적을 모두 고쳐서') && c.messages[1].content.includes('지어낸 문장')));
+  assert.ok(upstream.calls.find(c => c.messages[0].content.includes('아래 지적을 모두 고쳐서') && c.messages[1].content.includes('김철수')));
   now += 24 * 3600000;
   const second = queue('둘째'); await make(fakeUpstream({ script: { review: () => '이건 JSON이 아니에요' } }), { deps: variant('x2') }).tick();
   assert.equal(store.getJob(second.id).state, 'held'); assert.equal(store.getJob(second.id).failure, 'review_unparsable');
@@ -208,4 +208,119 @@ test('the writing and the cross-check model may be the same name: nothing in the
   await make(upstream, { options: { writerModel: 'one:model', reviewModel: 'one:model' } }).tick();
   assert.equal(store.getJob(job.id).state, 'stored');
   assert.ok(upstream.calls.length >= 4 && upstream.calls.every(c => c.model === 'one:model'));
+});
+
+// ---- the sentence step (spec §8.7)
+
+const SOURCE_TWO = SOURCE_TEXTS[1], COPIED = SOURCE_TWO.slice(0, 70);   // 70 characters straight from source 2
+const reviewCalls = upstream => upstream.calls.filter(c => c.messages[0].content.includes('사실 확인 검수자'));
+const spotCalls = upstream => upstream.calls.filter(c => c.messages[0].content.includes('걸린 문장을 하나씩 고쳐요'));
+const wholeFixCalls = upstream => upstream.calls.filter(c => c.messages[0].content.includes('아래 지적을 모두 고쳐서'));
+/** The good draft with a copied sentence put at the end of the third paragraph. */
+const withCopy = (extra = COPIED) => { const d = goodDraft(); return { head: d.head, body: d.body.replace('필요해요 [2].', `필요해요 [2]. ${extra} [2].`) }; };
+const rewrite = text => ({ spot: () => JSON.stringify({ fixes: [{ id: 1, text }] }) });
+const PLAIN = '밖으로 나가지 않는다는 안심이 가장 자주 꼽히는 이유라고 해요 [2].';
+
+test('only copy_overlap fails: one sentence rewrite fixes it, with no rewrite of the whole post', async () => {
+  const upstream = fakeUpstream({ draft: draftText(withCopy()), script: rewrite(PLAIN) }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(done.spotFixUsed, 1); assert.equal(done.pruneUsed, 0); assert.equal(done.autoFixUsed, 0);
+  assert.equal(wholeFixCalls(upstream).length, 0); assert.equal(spotCalls(upstream).length, 1);
+  const call = spotCalls(upstream)[0]; assert.ok(call.messages[1].content.includes(COPIED) && call.messages[1].content.includes('<<<SOURCE 2>>>') && call.messages[1].content.includes('40자 이상 똑같아요'));
+  assert.ok(!call.messages[1].content.includes('논점') && !call.messages[1].content.includes('로컬 언어 모델 이야기가 부쩍'), 'the whole post is not sent');
+  assert.equal(call.options.options.num_predict, LIMITS.spot.numPredict);
+  const body = JSON.parse(done.draft).body; assert.ok(body.includes(PLAIN) && !body.includes(COPIED));
+  assert.ok(!(done.checks.warnings || []).some(w => w.startsWith('pruned')));
+});
+
+test('still flagged after the rewrite: the sentence is taken out, the post is stored and the cautions say so', async () => {
+  const upstream = fakeUpstream({ draft: draftText(withCopy()), script: rewrite(COPIED + ' [2].') }), job = queue();   // the model copies it again
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(done.spotFixUsed, 1); assert.equal(done.pruneUsed, 1); assert.equal(done.autoFixUsed, 0);
+  assert.ok(!JSON.parse(done.draft).body.includes(COPIED.slice(0, 40)));
+  assert.equal(done.checks.warnings[0], 'pruned: 검사에 걸린 문장 1개를 뺐어요(copy_overlap 1)');
+  assert.deepEqual(done.checks.spot.pruned.map(p => p.code), ['copy_overlap']); assert.ok(!JSON.stringify(done.checks.spot.pruned).includes('반대로'), 'no sentence text is kept');
+  const post = store.getPost(store.listPosts().find(p => p.jobId === job.id).id); assert.equal(post.status, 'review'); assert.ok(post.job.checks.warnings.some(w => w.startsWith('pruned:')));
+});
+
+test('after a removal, a post that is now too short is held at once, even though the automatic fix is unused', async () => {
+  // about 1,150 characters of good paragraphs, plus a 110-character copied sentence: long enough to pass the length check until the sentence goes
+  const paragraphs = goodDraft().body.split('\n\n').filter(p => !p.startsWith('#')); let text = '';
+  for (const p of paragraphs) if ((text + p).length < 1150) text += (text ? '\n\n' : '') + p;
+  const body = text.replace(/ \[(\d)\]\.$/, (m, n) => ` [${n}]. ${SOURCE_TWO.slice(0, 110)} [2].`);
+  assert.ok(text.length < 1200 && body.length >= 1200, `${text.length} ${body.length}`);
+  const upstream = fakeUpstream({ draft: draftText({ head: goodDraft().head, body }) }), job = queue();
+  await make(upstream).tick();
+  const held = store.getJob(job.id);
+  assert.equal(held.state, 'held'); assert.equal(held.failure, 'check_failed'); assert.equal(held.autoFixUsed, 0); assert.equal(held.pruneUsed, 1); assert.equal(wholeFixCalls(upstream).length, 0);
+  assert.match(held.checks.reasons.join('\n'), /length/); assert.equal(store.listPosts().length, 0);
+  assert.equal(notices.at(-1).kind, 'held');
+});
+
+test('a cross-check «unsupported» goes to the sentence step; only the changed paragraph is checked again', async () => {
+  const TARGET = '장점으로 가장 자주 나오는 이야기는 개인정보를 바깥 서버로 보내지 않아도 된다는 점이에요 [2].';
+  const flag = JSON.stringify({ claims: [{ sentence: TARGET.replace(' [2]', ''), sourceIds: [2], support: 'no' }], invented: [], private: [] });
+  const upstream = fakeUpstream({ script: { review: (signal, messages) => messages[1].content.includes(TARGET) ? flag : undefined, ...rewrite('개인정보가 바깥으로 나가지 않는 점이 장점으로 자주 나온다고 해요 [2].') } }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id), paragraphs = done.review.paragraphs;
+  assert.equal(done.state, 'stored', done.failure); assert.equal(done.spotFixUsed, 1); assert.equal(done.autoFixUsed, 0); assert.equal(wholeFixCalls(upstream).length, 0);
+  assert.equal(reviewCalls(upstream).length, paragraphs + 1, 'the second pass sent one paragraph');
+  assert.ok(JSON.parse(done.draft).body.includes('바깥으로 나가지 않는 점이'));
+  assert.equal(done.review.verdicts.length, paragraphs);
+});
+
+test('a cross-check private name still gets the whole automatic fix, then holds', async () => {
+  const flag = JSON.stringify({ claims: [{ sentence: '문장', sourceIds: [1], support: 'yes' }], invented: [], private: ['김철수'] });
+  const upstream = fakeUpstream({ script: { review: () => flag } }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'held'); assert.equal(done.failure, 'check_failed'); assert.equal(done.autoFixUsed, 1); assert.equal(spotCalls(upstream).length, 0); assert.equal(done.spotFixUsed + done.pruneUsed, 0);
+});
+
+test('length plus copy_overlap: the expand or whole fix comes first and what is still flagged afterwards goes to the sentence step', async () => {
+  const short = goodDraft(); short.body = short.body.split('\n\n').filter(p => !p.startsWith('#')).slice(0, 5).join('\n\n') + ` ${COPIED} [2].`;
+  assert.ok(short.body.length < 1200);
+  let drafts = 0;
+  const upstream = fakeUpstream({ script: { draft: () => draftText(drafts++ === 0 ? short : withCopy()), ...rewrite(PLAIN) } }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(drafts, 2); assert.equal(done.autoFixUsed, 1); assert.equal(done.spotFixUsed, 1); assert.equal(wholeFixCalls(upstream).length, 1);
+  const order = upstream.calls.map(c => c.messages[0].content.includes('걸린 문장을 하나씩') ? 'spot' : c.messages[0].content.includes('아래 지적을 모두') ? 'whole' : '');
+  assert.ok(order.indexOf('whole') < order.indexOf('spot'));
+});
+
+test('without time for a rewrite the sentence is taken out with no model call', async () => {
+  const upstream = fakeUpstream({ draft: draftText(withCopy()), script: rewrite(PLAIN) }), job = queue();
+  await make(upstream, { limits: { ...LIMITS, jobMs: 20 * 60000 } }).tick();   // 20 minutes < spot 8 + review 15
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(spotCalls(upstream).length, 0); assert.equal(done.spotFixUsed, 0); assert.equal(done.pruneUsed, 1);
+});
+
+test('a conversation during the sentence rewrite queues the job; the next run does the rewrite and goes on', async () => {
+  let asked = 0;
+  const upstream = fakeUpstream({ draft: draftText(withCopy()), script: { spot: async signal => { asked++; if (asked === 1) { setTimeout(() => { busy = true; }, 20); return hang(signal); } return JSON.stringify({ fixes: [{ id: 1, text: PLAIN }] }); } } }), job = queue();
+  await make(upstream).tick();
+  assert.equal(store.getJob(job.id).state, 'queued'); assert.equal(store.getJob(job.id).deferrals, 1); assert.equal(store.getJob(job.id).spotFixUsed, 0); assert.ok(store.getJob(job.id).checks, 'the checks are kept');
+  busy = false; await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(done.spotFixUsed, 1); assert.equal(asked, 2); assert.ok(JSON.parse(done.draft).body.includes(PLAIN));
+});
+
+test('a post that went through the sentence step is not rewritten whole for cautions only', async () => {
+  const flawed = withCopy(); flawed.body += '\n\n멋져요 🎉 [1].';   // a style caution too: without the sentence step it would get the one soft fix
+  const upstream = fakeUpstream({ draft: draftText(flawed), script: rewrite(PLAIN) }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(done.spotFixUsed, 1); assert.equal(wholeFixCalls(upstream).length, 0);
+  assert.ok(done.checks.warnings.some(w => w.startsWith('style')) && !done.checks.softTried);
+});
+
+test('a redraft by the owner clears the sentence counters', async () => {
+  const upstream = fakeUpstream({ draft: draftText(withCopy()), script: rewrite(COPIED + ' [2].') }), job = queue();
+  await make(upstream).tick();
+  assert.equal(store.getJob(job.id).pruneUsed, 1);
+  const again = store.redraft(job.id, '');
+  assert.equal(again.spotFixUsed, 0); assert.equal(again.pruneUsed, 0); assert.equal(again.checks, null);
 });
