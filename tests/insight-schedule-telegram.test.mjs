@@ -55,17 +55,30 @@ test('a stopped automatic job is reported silently with «자동» in the first 
   [report] = sent(); assert.ok(!('disable_notification' in report.payload)); assert.ok(report.payload.text.startsWith(`인사이트 #${failed.code}를`));
 });
 
-test('no_news is one silent line with the topic and the next run; no reasons, no link, no text of any post', async () => {
+test('an automatic no_news or too_few_sources job is not reported job by job: the scheduler tells once per round; a handwritten one is reported as before', async () => {
   store.setSchedule({ enabled: true, days: [1, 4], time: '03:30' });
-  const auto = job('schedule', '로컬 모델'); const failed = store.setState(auto.id, 'failed', { failure: 'no_news' });
+  for (const failure of ['no_news', 'too_few_sources']) {
+    const auto = job('schedule', '로컬 모델'); const failed = store.setState(auto.id, 'failed', { failure });
+    await agent.notifyInsight({ kind: 'failed', job: failed });
+  }
+  assert.equal(sent().length, 0); assert.equal(store.claimNextReport(), null);
+  const manual = job('web', '손으로 고른 주제'); const failed = store.setState(manual.id, 'failed', { failure: 'too_few_sources' });
   await agent.notifyInsight({ kind: 'failed', job: failed });
+  const [report] = sent(); assert.ok(!('disable_notification' in report.payload)); assert.ok(report.payload.text.startsWith(`인사이트 #${failed.code}를 완성하지 못했어요.`)); assert.match(report.payload.text, /자료가 부족해요/);
+  // an automatic job that stopped for another reason is still reported, silently
+  calls.length = 0; const other = job('schedule', '다른 이유'); await agent.notifyInsight({ kind: 'failed', job: store.setState(other.id, 'failed', { failure: 'timeout' }) });
+  assert.equal(sent()[0].payload.disable_notification, true); assert.ok(sent()[0].payload.text.startsWith(`자동 인사이트 #${other.code}를`));
+});
+
+test('a round with no news in every try is one silent line with the topics and the next run; no reasons, no link, no text of any post', async () => {
+  store.setSchedule({ enabled: true, days: [1, 4], time: '03:30' });
+  await agent.notifyInsightSchedule({ kind: 'skipped_news', topics: ['아트리소스 자동화', '유니티 ai 연계', '가'.repeat(60)], next: '2026-12-13T18:30:00.000Z' });
   const [line] = sent();
-  assert.equal(line.payload.disable_notification, true);
-  assert.match(line.payload.text, /^이번 회차는 «로컬 모델»에 새 소식이 적어 건너뛰었어요\. 다음 자동 실행: \d+\/\d+\([일월화수목금토]\) 03:30$/);
-  assert.equal(line.payload.text.split('\n').length, 1);
-  store.setSchedule({ enabled: false, days: [1, 4], time: '03:30' }); calls.length = 0;
-  const off = job('schedule', '두번째'); await agent.notifyInsight({ kind: 'failed', job: store.setState(off.id, 'failed', { failure: 'no_news' }) });
-  assert.equal(sent()[0].payload.text, '이번 회차는 «두번째»에 새 소식이 적어 건너뛰었어요. 자동 실행은 꺼져 있어요');
+  assert.equal(line.payload.disable_notification, true); assert.equal(line.payload.chat_id, '42');
+  assert.equal(line.payload.text, `이번 회차는 주제 3개(«아트리소스 자동화», «유니티 ai 연계», «${'가'.repeat(40)}»)에 새 소식이 적어 쉬었어요. 다음 자동 실행: 12/14(월) 03:30`);
+  assert.equal(line.payload.text.split('\n').length, 1); assert.ok(!/https?:|관리 화면|#/.test(line.payload.text));
+  calls.length = 0; await agent.notifyInsightSchedule({ kind: 'skipped_news', topics: ['하나'], next: null });
+  assert.equal(sent()[0].payload.text, '이번 회차는 주제 1개(«하나»)에 새 소식이 적어 쉬었어요. 자동 실행은 꺼져 있어요');
 });
 
 test('skipped runs: one silent line each, with the reason and the next time; a banned topic is named by number only', async () => {

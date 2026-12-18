@@ -8,7 +8,7 @@ import { createInsightsStore } from '../lib/insights-store.mjs';
 import { createInsightSubmitter } from '../lib/insight/trigger.mjs';
 import { createInsightRoutes } from '../lib/insight-routes.mjs';
 import { createInsightScheduler, SCHEDULER_DEPENDENCIES } from '../lib/insight/scheduler.mjs';
-import { latestSlot, nextSlot, dueSlot, slotGapsOk, orderTopics, pickTopic, slotLabel } from '../lib/insight/schedule.mjs';
+import { latestSlot, nextSlot, dueSlot, slotGapsOk, orderTopics, pickTopic, slotLabel, nextAttempt, attemptKey } from '../lib/insight/schedule.mjs';
 import { judgeFreshness, normalizeUrl } from '../lib/insight/freshness.mjs';
 import { createResearchRunner } from '../lib/stella-research/runner.mjs';
 import { createBackgroundLock } from '../lib/stella-research/background-lock.mjs';
@@ -379,4 +379,125 @@ test('a slot held up by a running job says «busy»; past the grace time it ends
   now = Date.parse(kst(14, '09:00')) + GRACE + 120000; assert.equal(await s.tick(), 'missed_busy');
   store.setState(running.id, 'failed', { failure: 'x' });
   now = Date.parse(kst(15, '09:00')) + GRACE + 120000; assert.equal(await s.tick(), 'missed');   // the server was not looking at all
+});
+
+// ---- follow-up: no news → the next topic in the same round (spec §14.2)
+
+const NINE = kst(14, '09:00');
+const round = (names = ['A', 'B', 'C', 'D'], deps = {}) => { for (const n of names) store.addTopic({ name: '주제 ' + n }); now = Date.parse(kst(14, '08:00')); store.setSchedule({ enabled: true, ...DAILY }); now = Date.parse(NINE) + 60000; return scheduler(deps); };
+const attemptsOf = slot => [1, 2, 3, 4].map(n => store.getJobByRequestKey(n === 1 ? `schedule:${slot}` : `schedule:${slot}:${n}`)).filter(Boolean);
+const noNews = (job, failure = 'no_news') => store.setState(job.id, 'failed', { failure });
+
+test('follow-up: a first try with no news is followed by the next topic under the key «:2», never the topic already tried', async () => {
+  const s = round();
+  assert.match(await s.tick(), /^queued:/); assert.equal(await s.tick(), null);   // still running: wait
+  noNews(attemptsOf(NINE)[0]);
+  const out = await s.tick(), [first, second] = attemptsOf(NINE);
+  assert.equal(out, `queued:${second.code}`); assert.equal(second.requestKey, `schedule:${NINE}:2`); assert.equal(second.trigger, 'schedule');
+  assert.deepEqual([first.topicText, second.topicText], ['주제 A', '주제 B']); assert.equal(store.getSchedule().lastOutcome, out); assert.deepEqual(notices, []);
+  assert.equal(await s.tick(), null); assert.equal(attemptsOf(NINE).length, 2);
+  noNews(second); await s.tick();
+  assert.deepEqual(attemptsOf(NINE).map(j => j.topicText), ['주제 A', '주제 B', '주제 C']);
+  // the topics that had no news go to the back of the line: the next round starts with the one not used yet
+  store.setState(attemptsOf(NINE)[2].id, 'stored'); now = Date.parse(kst(14, '14:00')) + 60000;
+  await s.tick(); assert.equal(jobsOf('schedule').find(j => j.requestKey === `schedule:${kst(14, '14:00')}`).topicText, '주제 D');
+});
+
+test('follow-up: too_few_sources is treated like no_news; anything else (stored, held, another failure) ends the round', async () => {
+  const s = round();
+  await s.tick(); noNews(attemptsOf(NINE)[0], 'too_few_sources'); await s.tick();
+  assert.equal(attemptsOf(NINE).length, 2);
+  for (const end of [j => store.setState(j.id, 'stored'), j => store.setState(j.id, 'held', { failure: 'check_failed' }), j => noNews(j, 'timeout'), j => noNews(j, 'model_error')]) {
+    end(attemptsOf(NINE).at(-1)); assert.equal(await s.tick(), null); assert.equal(attemptsOf(NINE).length, 2); assert.deepEqual(notices, []);
+    store.db.prepare("UPDATE insight_jobs SET state='queued', failure=NULL WHERE id=?").run(attemptsOf(NINE).at(-1).id);
+  }
+});
+
+test('follow-up: three tries with no news end the round with «skipped_news» and one notice, then nothing more', async () => {
+  const s = round();
+  await s.tick(); for (let i = 0; i < 2; i++) { noNews(attemptsOf(NINE).at(-1), i ? 'too_few_sources' : 'no_news'); await s.tick(); }
+  assert.equal(attemptsOf(NINE).length, 3); noNews(attemptsOf(NINE)[2]);
+  assert.equal(await s.tick(), 'skipped_news');
+  assert.equal(store.getSchedule().lastOutcome, 'skipped_news'); assert.equal(store.getSchedule().lastSlot, NINE);
+  assert.equal(notices.length, 1); assert.deepEqual(notices[0], { kind: 'skipped_news', topics: ['주제 A', '주제 B', '주제 C'], next: kst(14, '14:00') });
+  assert.equal(await s.tick(), null); assert.equal(await scheduler().tick(), null); assert.equal(notices.length, 1); assert.equal(attemptsOf(NINE).length, 3);
+});
+
+test('follow-up: with only two enabled topics there are two tries; a disabled topic is never used', async () => {
+  const s = round(['A', 'B', 'C']); store.setTopicEnabled(3, false);
+  await s.tick(); noNews(attemptsOf(NINE)[0]); await s.tick(); noNews(attemptsOf(NINE)[1]);
+  assert.equal(await s.tick(), 'skipped_news'); assert.deepEqual(notices[0].topics, ['주제 A', '주제 B']); assert.equal(attemptsOf(NINE).length, 2);
+  // the same with a single topic: the round ends after the first try
+  const solo = scheduler(); store.setTopicEnabled(2, false); store.setSchedule({ enabled: true, ...DAILY });
+  now = Date.parse(kst(14, '14:00')) + 60000; await solo.tick(); noNews(attemptsOf(kst(14, '14:00'))[0]);
+  assert.equal(await solo.tick(), 'skipped_news'); assert.equal(notices.length, 2);
+});
+
+test('follow-up: past the grace time the round is given up; a new round ends the old one without more tries', async () => {
+  const s = round();
+  await s.tick(); noNews(attemptsOf(NINE)[0]); now = Date.parse(NINE) + GRACE + 60000;   // 12:01, the 14:00 round has not come yet
+  assert.equal(await s.tick(), 'skipped_news'); assert.equal(attemptsOf(NINE).length, 1); assert.deepEqual(notices[0].topics, ['주제 A']);
+  // a new round comes while the old one is still being followed: only the new round is looked at
+  const t = scheduler(); store.db.prepare("UPDATE insight_schedule SET lastOutcome='queued:X'").run();
+  now = Date.parse(kst(14, '14:00')) + 60000; assert.match(await t.tick(), /^queued:/);
+  assert.deepEqual(attemptsOf(kst(14, '14:00')).map(j => j.topicText), ['주제 B']); assert.equal(notices.length, 1);
+});
+
+test('follow-up: a handwritten job that is running holds the next try for a minute without touching the last result; then it goes in', async () => {
+  const s = round();
+  await s.tick(); noNews(attemptsOf(NINE)[0]); const outcome = store.getSchedule().lastOutcome;
+  const manual = store.createJob({ topicText: '수동 글', trigger: 'web', requestKey: 'web:follow-1' }).job;
+  assert.equal(await s.tick(), null); assert.equal(store.getSchedule().lastOutcome, outcome); assert.equal(attemptsOf(NINE).length, 1);
+  store.setState(manual.id, 'failed', { failure: 'timeout' });
+  assert.match(await s.tick(), /^queued:/); assert.equal(attemptsOf(NINE).length, 2);
+});
+
+test('follow-up: a second try that already exists (a crash after submit) is never submitted again, even from a restarted scheduler', async () => {
+  const s = round();
+  await s.tick(); noNews(attemptsOf(NINE)[0]);
+  const twin = store.createJob({ topicId: 2, topicText: '주제 B', trigger: 'schedule', requestKey: `schedule:${NINE}:2` }).job;   // submitted, then the server died before it was recorded
+  assert.equal(await s.tick(), null); assert.equal(await scheduler().tick(), null); assert.equal(attemptsOf(NINE).length, 2);
+  noNews(twin); assert.match(await scheduler().tick(), /^queued:/); assert.equal(attemptsOf(NINE).length, 3);
+  assert.equal(jobsOf('schedule').filter(j => j.requestKey === `schedule:${NINE}:2`).length, 1);
+});
+
+test('follow-up: tries with no news do not use up the day, and the one that is written counts once; a refusal on a try is reported like a first-try refusal', async () => {
+  const s = round(['A', 'B', 'C']); const counted = () => store.db.prepare("SELECT COUNT(*) n FROM insight_jobs WHERE state NOT IN ('failed','withdrawn')").get().n;
+  await s.tick(); noNews(attemptsOf(NINE)[0]); await s.tick(); noNews(attemptsOf(NINE)[1]); await s.tick();
+  assert.equal(counted(), 1); store.setState(attemptsOf(NINE)[2].id, 'stored');
+  store.setSchedule({ perDay: 1 }); assert.throws(() => store.createJob({ topicText: '수동 글', trigger: 'web', requestKey: 'web:day-limit-1' }), e => e.reason === 'day');
+  // a refusal on the second try (a full review shelf): the round ends with that outcome and the usual notice
+  now = Date.parse(kst(14, '14:00')) + 60000; store.setSchedule({ perDay: 3 }); await s.tick(); noNews(attemptsOf(kst(14, '14:00'))[0]);
+  const refusing = scheduler({ submitter: { submit: () => ({ ok: false, reason: 'reviews', status: 409, reply: '검토 대기 글이 5편이에요.' }) } });
+  assert.equal(await refusing.tick(), 'skipped_reviews'); assert.equal(notices.at(-1).kind, 'skipped_reviews'); assert.equal(store.getSchedule().lastOutcome, 'skipped_reviews');
+  assert.equal(await refusing.tick(), null);
+});
+
+test('follow-up: switching the schedule off stops it; manual and chat jobs never move on to another topic', async () => {
+  const s = round(); await s.tick(); noNews(attemptsOf(NINE)[0]);
+  store.setSchedule({ enabled: false, ...DAILY }); assert.equal(await s.tick(), null); assert.equal(attemptsOf(NINE).length, 1);
+  const manual = store.createJob({ topicId: 1, topicText: '주제 A', trigger: 'web', requestKey: 'web:manual-news' }).job; store.setState(manual.id, 'failed', { failure: 'no_news' });
+  assert.equal(jobsOf('schedule').length, 1);
+});
+
+test('nextAttempt and pickTopic are pure: wait, done, retry and gave_up, and a topic list that can leave topics out', () => {
+  const slot = NINE, soon = new Date(Date.parse(NINE) + 600000), late = new Date(Date.parse(NINE) + GRACE + 1);
+  const job = (state, failure = null) => ({ state, failure }), ask = (attempts, now = soon) => nextAttempt({ attempts, now, slot, graceMs: GRACE, maxTries: 3 });
+  assert.equal(ask([]), 'done');
+  for (const state of ['queued', 'researching', 'outlining', 'drafting', 'checking', 'reviewing']) assert.equal(ask([job(state)]), 'wait', state);
+  for (const state of ['stored', 'held', 'withdrawn', 'published']) assert.equal(ask([job(state)]), 'done', state);
+  assert.equal(ask([job('failed', 'timeout')]), 'done'); assert.equal(ask([job('failed', 'no_news')]), 'retry'); assert.equal(ask([job('failed', 'too_few_sources')]), 'retry');
+  assert.equal(ask([job('failed', 'no_news'), job('failed', 'no_news')]), 'retry'); assert.equal(ask([job('failed'), job('failed', 'no_news'), job('failed', 'no_news')]), 'gave_up');
+  assert.equal(ask([job('failed', 'no_news')], late), 'gave_up'); assert.equal(ask([job('failed', 'no_news')], new Date(Date.parse(NINE) + GRACE)), 'retry');
+  assert.equal(attemptKey(slot, 1), `schedule:${slot}`); assert.equal(attemptKey(slot, 3), `schedule:${slot}:3`);
+  const t = (id, lastUsedAt = null, enabled = true) => ({ id, lastUsedAt, enabled });
+  assert.equal(pickTopic([t(1), t(2), t(3)], { exclude: [1, 2] }).id, 3); assert.equal(pickTopic([t(1), t(2)], { exclude: [1, 2] }), null); assert.equal(pickTopic([t(1), t(2, null, false)], { exclude: [1] }), null);
+  assert.equal(pickTopic([t(1), t(2)]).id, 1);
+});
+
+test('the admin view says how many topics a «skipped_news» round tried', async () => {
+  const s = round(['A', 'B']); await s.tick(); noNews(attemptsOf(NINE)[0]); await s.tick(); noNews(attemptsOf(NINE)[1]); assert.equal(await s.tick(), 'skipped_news');
+  const routes = createInsightRoutes({ store, submitter, runner: { status: () => ({}), kick() {} }, leakGuard: createLeakGuard(), clock: () => new Date(now) });
+  let out; await routes({ req: { user: { id: 'owner' }, url: '/schedule', headers: {} }, res: {}, path: '/api/chat/insights/schedule', method: 'GET', body: async () => ({}), json: (_r, status, value) => { out = value; } });
+  assert.equal(out.schedule.lastOutcome, 'skipped_news'); assert.equal(out.schedule.attempts, 2);
 });
