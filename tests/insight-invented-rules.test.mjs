@@ -24,12 +24,18 @@ test('an «invented» string that is in the cited sources is dropped, with spaci
 });
 
 test('an «invented» string that is only in a source the paragraph does not cite stays; a paragraph that cites none is matched against all sources', async () => {
-  const body = goodDraft().body, onlyIn2 = pack().map(s => s.n === 2 ? { ...s, text: `${s.text} 사무실 임대료.` } : s);
-  const kept = await review(body, flag(['사무실 임대료']), { pack: onlyIn2 });
+  const body = goodDraft().body, onlyIn2 = pack().map(s => s.n === 2 ? { ...s, text: `${s.text} 사무실 임대료 77만 원.` } : s);
+  const kept = await review(body, flag(['임대료 77만 원']), { pack: onlyIn2 });
   assert.equal(kept.verdicts.filter(v => v.verdict.invented.length).length, 1);
-  const bare = '요즘 로컬 언어 모델 이야기가 부쩍 많이 들려요. 사무실 임대료 이야기도 나와요.';
-  const dropped = await review(bare, () => JSON.stringify({ ...empty, invented: ['사무실 임대료'] }), { pack: onlyIn2 });
+  const bare = '요즘 로컬 언어 모델 이야기가 부쩍 많이 들려요. 임대료 77만 원 이야기도 나와요.';
+  const dropped = await review(bare, () => JSON.stringify({ ...empty, invented: ['임대료 77만 원'] }), { pack: onlyIn2 });
   assert.deepEqual(dropped.verdicts[0].verdict.invented, []);
+});
+
+test('a plain word that is only in a source the paragraph does not cite is dropped; a number in the same place stays', async () => {
+  const onlyIn2 = pack().map(s => s.n === 2 ? { ...s, text: `${s.text} 최근 77년 일이다.` } : s);
+  const result = await review(goodDraft().body, flag(['최근', '77년']), { pack: onlyIn2 });
+  assert.deepEqual(result.verdicts.flatMap(v => v.verdict.invented), ['77년']);
 });
 
 test('a reused verdict is cleaned the same way', async () => {
