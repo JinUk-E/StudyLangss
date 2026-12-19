@@ -13,6 +13,14 @@ const STATE = { queued: '대기', researching: '자료 찾는 중', outlining: '
 const REASON = { search_unavailable: '검색 연결 실패', too_few_sources: '자료 부족', no_thesis: '쓸 거리 없음', model_error: '모델 오류', busy: '대화에 밀림', timeout: '시간 초과', interrupted: '재시작으로 끊김', check_failed: '검사 미통과', review_unparsable: '검수 답 못 읽음', approval_hold: '보류함', approval_expired: '승인 만료', leak_queries: '안전한 검색어 없음', review_queue_full: '검토 대기 가득', no_news: '새 소식 적음' };
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const OUTCOME = { skipped_limit: '하루 한도라 쉼', skipped_reviews: '검토 대기가 가득해 쉼', skipped_leak: '주제에 금지어가 있어 쉼', skipped_no_topic: '켜진 주제가 없어 쉼', skipped_news: '새 소식이 없어 쉬었어요', missed: '시각을 놓침(서버가 꺼져 있었어요)', missed_busy: '앞 작업이 길어져 유예 시간을 넘겨 건너뜀', busy: '앞 작업이 끝나기를 기다리는 중' };
+/** One line of numbers under a failed job that found too little (spec §14.3, failure record). */
+function findingsText(f) {
+  if (!f) return '';
+  const head = `찾은 자료 ${f.pages} · 원문 ${f.originals}`;
+  if (f.fresh === undefined) return head;
+  const x = f.excluded || {}, skipped = [['topic', '이 주제 지난 글'], ['other', '다른 주제'], ['dup', '중복'], ['old', '오래됨']].filter(([k]) => x[k]).map(([k, label]) => `${label} ${x[k]}`);
+  return `${head} · 새 ${f.fresh}(날짜 있는 ${f.dated}) / 필요 ${f.need?.minNew}(${f.need?.minDated})${skipped.length ? ' · 제외: ' + skipped.join(' · ') : ''}`;
+}
 const slotText = iso => iso ? new Date(iso).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 let tab = 'jobs', refreshTimer = null;
 
@@ -29,6 +37,7 @@ async function renderJobs(panel) {
   for (const job of jobs) {
     const card = el('div', undefined, 'ins-item'), info = el('div');
     info.append(el('h3', `#${job.code} ${job.topicText}`), job.trigger === 'schedule' ? pill('자동') : el('span'), pill(STATE[job.state] || job.state, ['failed', 'held'].includes(job.state) ? 'bad' : job.state === 'published' ? 'ok' : ''), el('span', `${time(job.updatedAt)}${job.failure ? ' · ' + (REASON[job.failure] || job.failure) : ''}`, 'muted'));
+    if (job.findings) info.append(el('p', findingsText(job.findings), 'muted'));
     const actions = el('div', undefined, 'ins-row');
     if (['held', 'stored'].includes(job.state) && job.redrafts < 2) { const b = el('button', '다시 쓰기'); b.onclick = () => guarded(b, async () => { const memo = prompt('다시 쓸 때 반영할 메모(선택)', ''); if (memo === null) return; await post(`/jobs/${job.id}/redraft`, { note: memo }); await show(); }); actions.append(b); }
     if (!['published', 'withdrawn'].includes(job.state)) { const b = el('button', '거두기', 'danger'); b.onclick = () => guarded(b, async () => { if (!confirm('이 작업을 거둘까요?')) return; await post(`/jobs/${job.id}/withdraw`); await show(); }); actions.append(b); }

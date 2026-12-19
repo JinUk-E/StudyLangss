@@ -61,7 +61,7 @@ test('freshness: needs three new originals, one of them dated; same article at a
   const history = { latestAt: '2026-12-03T05:00:00.000Z', urls: ['https://old.example.org/a/?utm_source=1#x'] };
   const check = pack => judgeFreshness({ pack, history, recent: [{ id: 'p', urls: ['https://seen.example.org/b'] }] });
   const three = [s(1, 'https://n1.example.org/x', '2026-12-08'), s(2, 'https://n2.example.org/x'), s(3, 'https://n3.example.org/x')];
-  assert.deepEqual(check(three), { ok: true, fresh: 3, dated: 1, since: '2026-12-03' });
+  assert.deepEqual(check(three), { ok: true, fresh: 3, dated: 1, since: '2026-12-03', originals: 3, excluded: { topic: 0, other: 0, dup: 0, old: 0 } });
   assert.equal(check(three.slice(0, 2)).ok, false);
   assert.equal(check(three.map(x => ({ ...x, publishedAt: null }))).ok, false);                       // nothing dated
   assert.equal(check([...three.slice(0, 2), s(3, 'https://OLD.example.org/a', '2026-12-08')]).ok, false);   // known URL: normalised host, query, hash, slash
@@ -263,11 +263,57 @@ test('enough new originals pass; a first post and a handwritten request are neve
   assert.ok(!upstream.calls[0].messages[0].content.includes('이후 소식 위주'));
 });
 
+test('a no_news job keeps its numbers (findings) and its pack, stays failed and quiet, and a too_few_sources job keeps the first two numbers', async () => {
+  const topic = topicWithPost(found.slice(0, 3).map(r => r.url));
+  const job = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:f1' }).job;
+  await runnerFor(fakeUpstream()).tick();
+  const done = store.getJob(job.id);
+  assert.deepEqual([done.state, done.failure], ['failed', 'no_news']);
+  assert.deepEqual(done.findings, { pages: 4, originals: 3, fresh: 0, dated: 0, since: '2026-12-09', excluded: { topic: 3, other: 0, dup: 0, old: 0 }, need: { minNew: 3, minDated: 1 } });
+  assert.equal(done.pack.length, 4);
+  assert.equal(store.claimNextReport(), null);   // QUIET_ROUND: an automatic no_news is not reported job by job
+  const second = store.createJob({ topicText: '자료 없는 주제', trigger: 'web', requestKey: 'web:f2-xxxx' }).job;
+  const dead = createResearchRunner({ upstream: fakeUpstream(), search: async () => found, fetchSource: async () => { throw new Error('nope'); }, store, clock: () => new Date(now), isBusy: () => false, lock: createBackgroundLock(), notify: async () => {} }, { leakGuard: createLeakGuard(), auto: false });
+  await dead.tick(); dead.close();
+  const few = store.getJob(second.id);
+  assert.deepEqual([few.state, few.failure], ['failed', 'too_few_sources']);
+  assert.deepEqual(few.findings, { pages: 4, originals: 0 }); assert.equal(few.pack, null);
+});
+
+test('the admin job list and detail carry findings and still leave the pack out', async () => {
+  const topic = topicWithPost(found.slice(0, 3).map(r => r.url));
+  const job = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:f3' }).job;
+  await runnerFor(fakeUpstream()).tick();
+  const routes = createInsightRoutes({ store, submitter: {}, runner: { status: () => ({}), kick() {} }, leakGuard: createLeakGuard(), clock: () => new Date(now) });
+  const call = async path => { let out; await routes({ req: { user: { id: 'owner' }, url: path, headers: {} }, res: {}, path: '/api/chat/insights' + path, method: 'GET', body: async () => ({}), json: (_r, status, value) => { out = { status, value }; } }); return out; };
+  const listed = (await call('/jobs')).value.jobs.find(j => j.id === job.id), detail = (await call(`/jobs/${job.code}`)).value.job;
+  for (const view of [listed, detail]) { assert.equal(view.findings.originals, 3); assert.equal(view.findings.excluded.topic, 3); assert.ok(!('pack' in view)); }
+});
+
 test('an automatic run on a topic with no earlier post is not judged', async () => {
   const topic = store.addTopic({ name: '새 주제' });
   const job = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:t3' }).job;
   const upstream = fakeUpstream(); await runnerFor(upstream).tick();
   assert.notEqual(store.getJob(job.id).failure, 'no_news'); assert.ok(!upstream.calls[0].messages[0].content.includes('이후 소식 위주'));
+});
+
+test('freshness counts: a post of this topic is «topic» whatever the age, one reason per original, and the numbers add up to the originals', () => {
+  const s = (n, url, publishedAt = null, method = 'original') => ({ n, url, publishedAt, method });
+  const history = { latestAt: '2026-12-03T05:00:00.000Z', urls: ['https://topic.example.org/a', 'https://both.example.org/c'] };
+  const recent = [{ id: 'p', urls: ['https://other.example.org/b', 'https://both.example.org/c/'] }];
+  const pack = [
+    s(1, 'https://topic.example.org/a/', '2026-12-08'),   // this topic's earlier post
+    s(2, 'https://other.example.org/b', '2026-12-08'),    // another topic's post in the window
+    s(3, 'https://both.example.org/c', '2026-12-08'),     // in both: counted once, as «topic»
+    s(4, 'https://new.example.org/x', '2026-12-08'),      // fresh
+    s(5, 'https://new.example.org/x/?utm_source=a', '2026-12-08'),   // the same article again
+    s(6, 'https://stale.example.org/y', '2026-12-03'),    // not after the last post
+    s(7, 'https://snip.example.org/z', null, 'snippet')   // not an original: not counted at all
+  ];
+  const out = judgeFreshness({ pack, history, recent });
+  assert.deepEqual(out.excluded, { topic: 2, other: 1, dup: 1, old: 1 });
+  assert.equal(out.originals, 6); assert.equal(out.fresh, 1);
+  assert.equal(out.fresh + Object.values(out.excluded).reduce((a, b) => a + b, 0), out.originals);
 });
 
 // ---- three slots a day (spec §14.1)
