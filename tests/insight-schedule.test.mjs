@@ -290,6 +290,36 @@ test('the admin job list and detail carry findings and still leave the pack out'
   for (const view of [listed, detail]) { assert.equal(view.findings.originals, 3); assert.equal(view.findings.excluded.topic, 3); assert.ok(!('pack' in view)); }
 });
 
+// ---- other topics' sources count as «past» only inside crossDays (spec §14.3)
+function crossSetup(ageDays) {
+  const mine = store.addTopic({ name: '내 주제' }), theirs = store.addTopic({ name: '다른 주제' });
+  const post = (topic, key, urls) => { const j = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'web', requestKey: key }).job; store.saveReview(j.id, { title: '글', summary: '요약', body: '본문 [1].', tags: [], sources: urls.map((url, i) => ({ n: i + 1, title: '자료', url, method: 'original' })) }); };
+  post(theirs, 'web:cross-other-1', found.slice(0, 3).map(r => r.url));
+  post(mine, 'web:cross-mine-01', ['https://mine-old.example.org/a']);
+  now += ageDays * 86400000;
+  return store.createJob({ topicId: mine.id, topicText: mine.name, trigger: 'schedule', requestKey: 'schedule:cross' }).job;
+}
+test('another topic\'s sources from 8 days ago are no longer «past»: the run is not stopped as no_news', async () => {
+  const job = crossSetup(8);
+  await runnerFor(fakeUpstream()).tick();
+  const done = store.getJob(job.id);
+  assert.notEqual(done.failure, 'no_news'); assert.equal(done.findings, null); assert.ok(done.pack);
+});
+test('another topic\'s sources from 2 days ago still count as past: no_news with «other» counted', async () => {
+  const job = crossSetup(2);
+  await runnerFor(fakeUpstream()).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.failure, 'no_news'); assert.equal(done.findings.excluded.other, 3); assert.equal(done.findings.excluded.topic, 0); assert.equal(done.findings.fresh, 0);
+});
+test('crossDays 90 behaves as before: 8-day-old sources of another topic still stop the run', async () => {
+  const job = crossSetup(8);
+  const limits = { ...LIMITS, freshness: { ...LIMITS.freshness, crossDays: 90 } };
+  const runner = createResearchRunner({ upstream: fakeUpstream(), search: async () => found, fetchSource: async url => { const i = found.findIndex(r => r.url === url); if (i === 3) throw new Error('blocked'); return { title: found[i].title, url, publisher: 'p' + i, publishedAt, text: SOURCE_TEXTS[i] }; }, store, clock: () => new Date(now), isBusy: () => false, lock: createBackgroundLock(), notify: async () => {} }, { leakGuard: createLeakGuard(), auto: false, limits });
+  await runner.tick(); runner.close();
+  const done = store.getJob(job.id);
+  assert.equal(done.failure, 'no_news'); assert.equal(done.findings.excluded.other, 3);
+});
+
 test('an automatic run on a topic with no earlier post is not judged', async () => {
   const topic = store.addTopic({ name: '새 주제' });
   const job = store.createJob({ topicId: topic.id, topicText: topic.name, trigger: 'schedule', requestKey: 'schedule:t3' }).job;
