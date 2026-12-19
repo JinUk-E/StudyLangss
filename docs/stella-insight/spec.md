@@ -251,7 +251,7 @@ D1 전체 공개+1단계 noindex+`members` 칸 · D2 니지카 [승인][보류] 
 
 ### 14.4 화면과 알림
 
-- 관리 «주제» 탭: 맨 위 «자동 실행» 카드(켜기·요일·시각 최대 3개·하루 한도·제안 주제 자동 등록 스위치·다음 실행 시각과 주제·마지막 결과), 아래에 **다음 차례 순** 주제 목록(마지막 사용일·최근 작업 결과·«지금 쓰기»·«고치기»·켜기/끄기). 손으로 순서를 바꾸지 않는다. «고치기»는 `direction`·`exclude`만 바꾼다(`PATCH /topics/<id>`, 한쪽만 보내면 다른 쪽은 기존 값을 유지, 저장 때 유출 검사). 이름 수정은 없다. «지우기»(`DELETE /topics/<id>`)는 목록에서만 빼며 이미 쓴 글은 그대로이고, 지운 이름은 90일 동안 다시 제안되지 않는다(제안 기록이 남는다). 작업 목록의 시작 경로 `schedule`은 «자동»으로 보인다. «자동 실행» 카드에 «매일 주제 제안» 스위치 한 줄(`suggestDaily`)과 «마지막 제안» 결과 한 줄(`제안함`·`제안할 만한 것 없음`·`비슷한 주제라 버림`·`제안 한도`·`재료 없음`·`꺼져 있음`·`놓침`·`오류`)을 둔다. `GET·PUT /api/chat/insights/schedule`에 `suggestDaily`·`lastSuggestSlot`·`lastSuggestOutcome`을 더한다(PUT은 보낸 칸만 바꾼다). 니지카 문구는 바꾸지 않는다.
+- 관리 «주제» 탭: 맨 위 «자동 실행» 카드(켜기·요일·시각 최대 3개·하루 한도·제안 주제 자동 등록 스위치·다음 실행 시각과 주제·마지막 결과), 아래에 **다음 차례 순** 주제 목록(마지막 사용일·최근 작업 결과·«지금 쓰기»·«고치기»·켜기/끄기). 손으로 순서를 바꾸지 않는다. «고치기»는 `direction`·`exclude`만 바꾼다(`PATCH /topics/<id>`, 한쪽만 보내면 다른 쪽은 기존 값을 유지, 저장 때 유출 검사). 이름 수정은 없다. «지우기»(`DELETE /topics/<id>`)는 목록에서만 빼며 이미 쓴 글은 그대로이고, 지운 이름은 90일 동안 다시 제안되지 않는다(제안 기록이 남는다). 작업 목록의 시작 경로 `schedule`은 «자동»으로 보인다. «자동 실행» 카드에 «매일 주제 제안» 스위치 한 줄(`suggestDaily`)과 «마지막 제안» 결과 한 줄(`제안함`이면 이름 «…»도, `제안함`·`제안할 만한 것 없음`·`비슷한 주제라 버림`·`제안 한도`·`재료 없음`·`꺼져 있음`·`놓침`·`오류`)을 둔다. `GET·PUT /api/chat/insights/schedule`에 `suggestDaily`·`lastSuggestSlot`·`lastSuggestOutcome`을 더한다(PUT은 보낸 칸만 바꾼다). 니지카 문구는 바꾸지 않는다.
 - 니지카: 자동 작업과 관련된 메시지는 모두 `disable_notification: true`.
 
 | 때 | 문구 |
@@ -304,10 +304,10 @@ D1 전체 공개+1단계 noindex+`members` 칸 · D2 니지카 [승인][보류] 
 
 글이 검토본까지 가지 못하는 날에도 새 주제가 들어오도록, 작업기가 하루 한 번 «이미 있는 자료 묶음»으로 제안을 한 번 더 뽑는다. 검색·원문 읽기·검색어 모델 호출은 없다(모델 호출 하루 +1, `num_predict` 400, 시한 `stageMs.suggest` 2분).
 
-- 흐름: 작업기 `tick()`에서 실행할 작업이 **없을 때만**(작업이 먼저) `dueSlot({now, days: 매일, times: [dailyTime], lastSlot: lastSuggestSlot, graceMs: dailyWindowMs})`(`schedule.mjs` 재사용, 새 순수 함수 없음)를 본다. `idle`이면 아무것도 안 한다. `missed`(창 60분을 넘김)이면 `lastSuggestSlot`을 적고 결과 `missed`. `due`이면 배경 잠금(`lock.tryAcquire('insight')`)을 잡고 아래를 순서대로 한다. 잠금이 없거나 대화 중이면 기록 없이 다음 분에 다시(창 안에서만).
+- 흐름: 작업기 `tick()`에서 실행할 작업이 **없을 때만**(작업이 먼저) `dueSlot({now, days: 매일, times: [dailyTime], lastSlot: lastSuggestSlot, graceMs: dailyWindowMs})`(`schedule.mjs` 재사용, 새 순수 함수 없음)를 본다. `idle`이면 아무것도 안 한다. `missed`(창 60분을 넘김)이면 `lastSuggestSlot`을 적고 결과 `missed`(스위치가 꺼져 있으면 `off`). `due`이면 배경 잠금(`lock.tryAcquire('insight')`)을 잡고 아래를 순서대로 한다. 잠금이 없거나 대화 중이면 기록 없이 다음 분에 다시(창 안에서만).
   1. `suggestDaily` 꺼짐 → `off`.
   2. `suggestionRoom()`이 아님(하루 2·주 10·대기 3 상한) → `no_room`. 모델 호출 없음.
-  3. 재료 = 최근 `materialDays`(3)일 안에 자료 묶음(`pack`)이 남아 있고 진행 중이 아닌 작업 중 가장 최근 것 하나(`latestPackJob`; 상태 무관: 저장·보류·공개·실패 중 `no_news`처럼 묶음이 남은 것). 없으면 `no_material`.
+  3. 재료 = 최근 `materialDays`(3)일 안에 자료 묶음(`pack`)이 남아 있고 진행 중이 아닌 작업 중 가장 최근 것 하나(`latestPackJob`; 저장·보류·공개·실패 중 `no_news`처럼 묶음이 남은 것. 소유자가 **거둔** 작업은 뺀다). 없으면 `no_material`.
   4. 기존 제안 본체를 그대로 쓴다: `suggestMessages` → `parseSuggestion` → `checkSuggestion`(§15.1 검증) → `addSuggestion`(자동 등록·켜진 주제 20개 상한은 §15.5 그대로). 모델이 null이면 `none`, 검증에 걸리면 `rejected`, 넣는 순간 상한이면 `no_room`, 만들면 `made`. 대화가 끼어 호출이 끊기면 기록하지 않고 다음 분에 다시. 그 밖의 오류는 `error`로 적고 그날은 끝(러너는 멈추지 않는다).
 - 기록: `insight_schedule.lastSuggestSlot`·`lastSuggestOutcome`, 이벤트 `suggest_daily`(detail = 결과 코드).
 - 시각: 한국 07:30(회차 09:00·14:00·20:00 및 뉴스 06:00 실행과 겹치지 않는다). 켜거나 배포한 시각이 창 밖이면 그날 회차는 `missed`로 한 번 적고 넘어간다.

@@ -104,6 +104,17 @@ test('daily: no pack in the last three days means no model call and «no_materia
   assert.equal(asks(upstream).length, 0); assert.equal(store.getSchedule().lastSuggestOutcome, 'no_material');
 });
 
+test('daily: a withdrawn job is not material; a model error ends the day as «error»; a missed slot with the switch off reads «off»', async () => {
+  const gone = material('held'); store.withdraw(gone.id);
+  assert.ok(!store.latestPackJob(3));
+  material('held');
+  const boom = fakeUpstream({ script: { suggest: () => { throw new Error('boom'); } } }), runner = runnerFor(boom);
+  now = kst('20', '07:30'); assert.equal(await runner.tick(), true);
+  assert.equal(store.getSchedule().lastSuggestOutcome, 'error'); assert.equal(lock.held(), null);
+  store.setSchedule({ suggestDaily: false }); now = kst('21', '09:00'); await runner.tick();
+  assert.equal(store.getSchedule().lastSuggestOutcome, 'off');
+});
+
 test('daily: the pack of a failed(no_news) job is material, and the newest pack wins', async () => {
   material('held', null, '오래된 재료 주제');
   now = kst('19', '23:00'); const newest = material('failed', 'no_news', '새 소식 없던 주제');
@@ -144,6 +155,9 @@ test('daily: the admin schedule API shows suggestDaily and the last outcome, and
   const call = async (method, input) => { let out; await routes({ req: { user: { id: 'owner' }, url: '/schedule', headers: {} }, res: {}, path: '/api/chat/insights/schedule', method, body: async () => input, json: (_r, status, value) => { out = { status, value }; } }); return out; };
   const before = (await call('GET')).value.schedule;
   assert.deepEqual([before.suggestDaily, before.lastSuggestOutcome, before.lastSuggestSlot], [true, 'none', SLOT('20')]);
+  store.addSuggestion({ name: '작은 모델 묶어 쓰기', direction: '방향이에요' }); store.recordSuggest({ slot: SLOT('20'), outcome: 'made' });
+  assert.equal((await call('GET')).value.schedule.lastSuggestName, '작은 모델 묶어 쓰기');
+  store.recordSuggest({ slot: SLOT('20'), outcome: 'none' });
   const after = (await call('PUT', { suggestDaily: false })).value.schedule;
   assert.equal(after.suggestDaily, false);
   for (const key of ['enabled', 'days', 'times', 'perDay', 'autoRegister', 'indexAllowed', 'lastSlot', 'lastSuggestOutcome']) assert.deepEqual(after[key], before[key], key);
