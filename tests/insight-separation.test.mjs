@@ -85,3 +85,13 @@ test('the sentence step is pure: spots.mjs imports only the renderer and the lim
   assert.ok(!/\b(await|async|fetch|setTimeout|Date\.now|Math\.random)\b/.test(source));
   assert.ok(INSIGHT_FILES.includes('insight/spots.mjs'));
 });
+
+test('the runner still takes exactly eight injected things and imports only inside the insight set (the daily suggestion adds schedule.mjs, nothing outside)', () => {
+  assert.equal(RUNNER_DEPENDENCIES.length, 8);
+  assert.deepEqual([...RUNNER_DEPENDENCIES], ['upstream', 'search', 'fetchSource', 'store', 'clock', 'isBusy', 'lock', 'notify']);
+  const source = readFileSync(join(lib, 'stella-research/runner.mjs'), 'utf8');
+  const local = [...source.matchAll(/^import[^'"]*from\s*['"](\.[^'"]+)['"]/gm)].map(m => resolve(lib, 'stella-research', m[1]).slice(lib.length + 1));
+  assert.ok(local.includes('insight/schedule.mjs'));
+  for (const file of local) assert.ok(INSIGHT_FILES.includes(file), `${file} is outside the insight set`);
+  assert.ok(!/from\s*['"]\.\.\/insights-store/.test(source));   // the store arrives by injection, never by import
+});
