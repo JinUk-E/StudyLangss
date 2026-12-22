@@ -78,6 +78,14 @@ test('page extraction keeps visible text only and reads the publish date only wh
   assert.equal(extractPage('<p>x</p><time datetime="2026-07-08">7월 8일</time>', { url: 'https://n.example.org/', now: Date.parse('2026-12-09') }).publishedAt, '2026-07-08');
 });
 
+test('a failed query is retried once: second try succeeds, or both fail and it is skipped', async () => {
+  const signal = new AbortController().signal, calls = { 한: 0, 두: 0 };
+  const search = async q => { calls[q]++; if (q === '한' && calls[q] === 1) throw new Error('blip'); if (q === '두') throw new Error('down'); return [{ url: `https://${calls[q]}.example.org/`, title: 't', snippet: 's' }]; };
+  const candidates = await collectCandidates({ queries: ['한', '두'], search, signal });
+  assert.equal(candidates.length, 1); assert.equal(calls.한, 2); assert.equal(calls.두, 2);
+  await assert.rejects(collectCandidates({ queries: ['두'], search, signal }), e => e.code === 'search_unavailable');
+});
+
 test('search results are normalised, de-duplicated and capped; a failed query is skipped and total failure is reported', async () => {
   assert.equal(normalizeUrl('https://Example.org/a/?utm_source=x&b=1#frag'), 'https://example.org/a?b=1');
   assert.equal(normalizeUrl('http://example.org/a'), null); assert.equal(normalizeUrl('https://u:p@example.org/'), null); assert.equal(normalizeUrl('nonsense'), null);
