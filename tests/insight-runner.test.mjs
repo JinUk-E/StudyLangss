@@ -238,7 +238,7 @@ test('still flagged after the rewrite: the sentence is taken out, the post is st
   const upstream = fakeUpstream({ draft: draftText(withCopy()), script: rewrite(COPIED + ' [2].') }), job = queue();   // the model copies it again
   await make(upstream).tick();
   const done = store.getJob(job.id);
-  assert.equal(done.state, 'stored', done.failure); assert.equal(done.spotFixUsed, 1); assert.equal(done.pruneUsed, 1); assert.equal(done.autoFixUsed, 0);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(done.spotFixUsed, 2); assert.equal(done.pruneUsed, 1); assert.equal(done.autoFixUsed, 0);
   assert.ok(!JSON.parse(done.draft).body.includes(COPIED.slice(0, 40)));
   assert.equal(done.checks.warnings[0], 'pruned: 검사에 걸린 문장 1개를 뺐어요(copy_overlap 1)');
   assert.deepEqual(done.checks.spot.pruned.map(p => p.code), ['copy_overlap']); assert.ok(!JSON.stringify(done.checks.spot.pruned).includes('반대로'), 'no sentence text is kept');
@@ -296,6 +296,15 @@ test('without time for a rewrite the sentence is taken out with no model call', 
   await make(upstream, { limits: { ...LIMITS, jobMs: 20 * 60000 } }).tick();   // 20 minutes < spot 8 + review 15
   const done = store.getJob(job.id);
   assert.equal(done.state, 'stored', done.failure); assert.equal(spotCalls(upstream).length, 0); assert.equal(done.spotFixUsed, 0); assert.equal(done.pruneUsed, 1);
+});
+
+test('the second sentence rewrite runs when the first one left the sentence flagged', async () => {
+  let asked = 0;
+  const upstream = fakeUpstream({ draft: draftText(withCopy()), script: { spot: () => JSON.stringify({ fixes: [{ id: 1, text: asked++ === 0 ? COPIED + ' [2].' : PLAIN }] }) } }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored', done.failure); assert.equal(done.spotFixUsed, 2); assert.equal(done.pruneUsed, 0); assert.equal(spotCalls(upstream).length, 2);
+  assert.ok(JSON.parse(done.draft).body.includes(PLAIN));
 });
 
 test('a conversation during the sentence rewrite queues the job; the next run does the rewrite and goes on', async () => {
