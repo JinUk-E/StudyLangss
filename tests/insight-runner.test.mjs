@@ -10,6 +10,7 @@ import { createLeakGuard } from '../lib/stella-research/leak-guard.mjs';
 import { LIMITS } from '../lib/stella-research/limits.mjs';
 import { startLibraryMaintenance } from '../lib/library-maintenance.mjs';
 import { SOURCE_TEXTS, fakeUpstream, goodDraft, draftText } from './fixtures/insight-fixture.mjs';
+import { bodyLength } from '../lib/insight/spots.mjs';
 
 let dir, store, now, busy, lock, notices, searches, runners;
 const hosts = ['alpha', 'beta', 'gamma', 'delta'];
@@ -190,6 +191,17 @@ test('a draft that is only too short gets one expand rewrite without using the o
   const done = store.getJob(job.id);
   assert.equal(done.state, 'stored'); assert.equal(drafts, 2); assert.equal(done.redrafts, 0); assert.equal(done.lengthExpanded, 1); assert.equal(done.autoFixUsed, 0);
   assert.ok(upstream.calls.some(c => c.messages[0].content.includes('문단을 보강해 늘려')));
+});
+
+test('the expand rewrite tells the model the body length without headings', async () => {
+  const short = goodDraft(); short.body = short.body.split('\n\n').slice(0, 6).join('\n\n');
+  assert.ok(/^## /m.test(short.body));
+  const expected = bodyLength(short.body);
+  assert.ok(expected < short.body.length);
+  let drafts = 0;
+  const upstream = fakeUpstream({ script: { draft: () => (drafts++ === 0 ? draftText(short) : draftText(goodDraft())) } }), job = queue();
+  await make(upstream).tick();
+  assert.ok(upstream.calls.some(c => c.messages[0].content.includes(`지금 본문은 ${expected.toLocaleString('en-US')}자`)));
 });
 
 test('the expand rewrite happens once; a still-short result goes to the ordinary automatic fix and the owner keeps both redrafts', async () => {

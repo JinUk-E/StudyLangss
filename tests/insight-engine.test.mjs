@@ -86,6 +86,17 @@ test('a failed query is retried once: second try succeeds, or both fail and it i
   await assert.rejects(collectCandidates({ queries: ['두'], search, signal }), e => e.code === 'search_unavailable');
 });
 
+test('a timed-out query is not retried, and neither is one after the abort signal fires', async () => {
+  const calls = { 한: 0, 두: 0 };
+  const search = async q => { calls[q]++; if (q === '한') throw new DOMException('timed out', 'TimeoutError'); return [{ url: 'https://ok.example.org/', title: 't', snippet: 's' }]; };
+  assert.equal((await collectCandidates({ queries: ['한', '두'], search, signal: new AbortController().signal })).length, 1);
+  assert.equal(calls.한, 1); assert.equal(calls.두, 1);
+  const controller = new AbortController(); let tries = 0;
+  const aborting = async () => { tries++; controller.abort(); throw new Error('boom'); };
+  await assert.rejects(collectCandidates({ queries: ['한'], search: aborting, signal: controller.signal }));
+  assert.equal(tries, 1);
+});
+
 test('search results are normalised, de-duplicated and capped; a failed query is skipped and total failure is reported', async () => {
   assert.equal(normalizeUrl('https://Example.org/a/?utm_source=x&b=1#frag'), 'https://example.org/a?b=1');
   assert.equal(normalizeUrl('http://example.org/a'), null); assert.equal(normalizeUrl('https://u:p@example.org/'), null); assert.equal(normalizeUrl('nonsense'), null);
