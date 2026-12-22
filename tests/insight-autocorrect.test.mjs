@@ -33,6 +33,8 @@ test('the writing prompt carries the target length, the forbidden forms and a po
   const text = messages[0].content;
   for (const needle of ['2,500~3,500자', '제목(#)', '소제목 `## 소제목` 2~4개', '2~4문장', '2~3문장으로 요약', '코드 블록', '줄표', '각주 [n]은 자료에서 가져온 사실', '해요체']) assert.ok(text.includes(needle), needle);
   assert.ok(draftMessages({ topic: { text: '주제' }, outline: { thesis: '논점', outline: [] }, packText: '자료', previous: '이전', expand: true })[0].content.includes('문단을 보강해 늘려'));
+  const expand = draftMessages({ topic: { text: '주제' }, outline: { thesis: '논점', outline: [] }, packText: '자료', previous: '이전', expand: true, currentLength: 812 })[0].content;
+  assert.ok(expand.includes('지금 본문은 812자예요') && expand.includes('2,500자 이상') && expand.includes('지우지 말고'));
 });
 
 test('only dash characters outside quotation marks change; spaced hyphens, lists, ranges, options and rules survive', () => {
