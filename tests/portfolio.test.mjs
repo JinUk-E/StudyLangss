@@ -542,7 +542,7 @@ test('private play builds open only for the owner and look like a missing game t
     }
   }
   const page = await call('/play/secret-demo/'); assert.equal(page.status, 200); assert.match(page.headers.get('content-type'), /^text\/html/);
-  assert.equal(page.headers.get('cache-control'), 'private, no-cache'); assert.match(page.headers.get('content-security-policy'), /'wasm-unsafe-eval'/);
+  assert.equal(page.headers.get('cache-control'), 'private, no-cache'); assert.match(page.headers.get('content-security-policy'), /'wasm-unsafe-eval'/); assert.match(page.headers.get('content-security-policy'), /style-src 'self' 'unsafe-inline'/);   // a build template may carry its layout in an inline <style>
   const wasm = await call('/play/secret-demo/Build/x.wasm.unityweb'); assert.equal(wasm.status, 200);
   assert.equal(wasm.headers.get('content-type'), 'application/wasm'); assert.equal(wasm.headers.get('content-encoding'), 'gzip');
   assert.equal(wasm.headers.get('content-length'), String(gzipSync(Buffer.from('\0asm demo')).length));
