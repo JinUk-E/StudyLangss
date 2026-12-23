@@ -38,3 +38,23 @@ test('with the briefing DB, a new report and a failure streak are queued, not se
   assert.match(lines[1].key,/^news-streak:milan:\d{4}-\d\d-\d\d$/);assert.equal(lines[1].line,'• 소식 주제 «AC 밀란 소식» 확인이 3번 연속 실패했어요.');
   rmSync(directory,{recursive:true,force:true});
 });
+
+test('a failing stack leaves the notification queued and the next tick stacks it once; long titles are cut to 80 characters',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'news-digest-retry-')),db=new DatabaseSync(':memory:'),news=createNewsStore(db),sent=[];let secret;
+  const api=async(_t,method,payload)=>{if(method==='getMe')return {is_bot:true,username:'Bochi_j_bot'};if(method==='setWebhook'){secret=payload.secret_token;return true;}if(method==='sendMessage')sent.push(payload);return true;};
+  const agent=createTelegramAgent({directory,keychain:{read:async()=> 'fake'},upstream:{},planner:{},news,reminderDb:new DatabaseSync(':memory:'),reminderOptions:{auto:false},api});
+  const pairing=await agent.connect('https://example.org');
+  await agent.update(secret,{update_id:1,message:{from:{id:123},chat:{id:123,type:'private'},text:`/start ${pairing.code}`}});
+  sent.length=0;
+  const result=news.publish({topic:'twins',deliveryId:'twins:2026-11-08:morning',title:'긴'.repeat(120),body:'본문',reportDate:'2026-11-08',sources:[{title:'공식',url:'https://example.org/a'}]});
+  const briefDb=new DatabaseSync(join(directory,'agent.sqlite'));
+  briefDb.exec('ALTER TABLE brief_digest RENAME TO brief_digest_away');   // the next stack throws
+  await agent.notifyNews();
+  assert.equal(db.prepare('SELECT status FROM news_telegram_notifications WHERE reportId=?').get(result.report.id).status,'queued');
+  briefDb.exec('ALTER TABLE brief_digest_away RENAME TO brief_digest');
+  await agent.notifyNews();await agent.notifyNews();
+  assert.equal(db.prepare('SELECT status FROM news_telegram_notifications WHERE reportId=?').get(result.report.id).status,'sent');
+  const lines=briefDb.prepare('SELECT line FROM brief_digest').all();
+  assert.equal(lines.length,1);assert.ok(lines[0].line.includes('긴'.repeat(79)+'…'));assert.ok(!lines[0].line.includes('긴'.repeat(80)));assert.equal(sent.length,0);
+  briefDb.close();rmSync(directory,{recursive:true,force:true});
+});

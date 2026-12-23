@@ -46,3 +46,19 @@ test('the evening briefing does not carry the digest and its failure does not fr
   b.queue('news','news:r2','• 두 번째');at(state,'2026-12-23T20:01:00+09:00');state.fail=true;await b.tick();state.fail=false;
   assert.equal(db.prepare("SELECT COUNT(*) n FROM brief_digest WHERE day='2026-12-23'").get().n,1);
   at(state,'2026-12-24T20:01:00+09:00');await b.tick();assert.equal(out.length,2);assert.doesNotMatch(out.at(-1),/밤사이/);db.close();});
+
+test('a restart frees the lines of a morning briefing left as sending, so the next morning carries them',async()=>{
+  const {db,b,out,state}=digestBrief();b.queue('news','news:r1','• 한 줄');
+  db.prepare("UPDATE brief_digest SET day='2026-12-23'").run();db.prepare("INSERT INTO personal_brief_deliveries VALUES ('2026-12-23','morning','sending')").run();
+  const planner=createPlanner(db),b2=createPersonalBrief({db,planner,isPaired:()=>true,send:{prepare:async()=>async text=>out.push(text)},now:()=>state.at,auto:false});
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM brief_digest WHERE day IS NULL').get().n,1);
+  assert.equal(db.prepare("SELECT status FROM personal_brief_deliveries WHERE day='2026-12-23'").get().status,'unknown');
+  at(state,'2026-12-24T07:02:00+09:00');await b2.tick();assert.equal(out.length,1);assert.match(out[0],/한 줄/);db.close();});
+
+test('an over-long briefing is cut to fit one Telegram message, sent once, and its lines do not come back',async()=>{
+  const {db,b,out,state}=digestBrief();
+  for(let i=0;i<10;i++){b.queue('news',`n${i}`,`• 소식 ${i} ${'가'.repeat(300)}`);b.queue('insight',`i${i}`,`• 인사이트 ${i} ${'나'.repeat(300)}`);}
+  await b.tick();assert.equal(out.length,1);assert.ok(out[0].length<=4096);assert.ok(out[0].endsWith('\n…(길어서 줄였어요. 관리 화면에서 확인해 주세요)'));
+  assert.equal(db.prepare("SELECT status FROM personal_brief_deliveries WHERE period='morning'").get().status,'sent');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM brief_digest WHERE day IS NULL').get().n,0);
+  at(state,'2026-12-24T07:02:00+09:00');await b.tick();assert.equal(out.length,2);assert.doesNotMatch(out[1],/소식 0/);db.close();});

@@ -125,13 +125,17 @@ test('with the morning digest on, automatic reports and skipped rounds are queue
   assert.ok(!/모자라요|비밀|이런 문장/.test(l.line));
 
   await digestAgent.notifyInsightSchedule({ kind: 'skipped_news', topics: ['가', '나', '다'], next: null });
-  await digestAgent.notifyInsightSchedule({ kind: 'skipped_leak', topicId: 4 });
-  assert.equal(sentOut().length, 0); assert.equal(lines().length, 3);
+  assert.equal(sentOut().length, 0); assert.equal(lines().length, 2);
   assert.match(lines()[1].key, /^insight-schedule:skipped_news:\d{4}-\d\d-\d\dT\d\d:\d\d$/); assert.match(lines()[1].line, /주제 3개에 새 소식이 적어 쉬었어요\.$/);
+  // skipped_leak is never stacked: the owner has to fix the topic, so it goes out at once and silently, with the old wording
+  await digestAgent.notifyInsightSchedule({ kind: 'skipped_leak', topicId: 4 });
+  assert.equal(sentOut().length, 1); assert.equal(lines().length, 2);
+  assert.equal(sentOut()[0].payload.text, '자동 인사이트 주제 #4에 공개 글에 쓸 수 없는 단어가 있어요. 관리 화면에서 고쳐 주세요.'); assert.equal(sentOut()[0].payload.disable_notification, true);
+  out.length = 0;
 
   const manual = job('web', '손으로 고른 주제'); const failed = store.setState(manual.id, 'failed', { failure: 'timeout' });
   await digestAgent.notifyInsight({ kind: 'failed', job: failed });
-  assert.equal(sentOut().length, 1); assert.ok(sentOut()[0].payload.text.startsWith(`인사이트 #${failed.code}를`)); assert.equal(lines().length, 3);
+  assert.equal(sentOut().length, 1); assert.ok(sentOut()[0].payload.text.startsWith(`인사이트 #${failed.code}를`)); assert.equal(lines().length, 2);
 
   out.length = 0; const approval = job('schedule'); review(approval); await digestAgent.sendInsightApprovals();
   assert.ok(sentOut()[0].payload.text.startsWith('자동 인사이트 승인 요청')); assert.ok(sentOut()[0].payload.reply_markup);

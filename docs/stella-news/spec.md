@@ -78,8 +78,8 @@
 - 소식 화면 머리 버튼 «ChatGPT 연결» → **«자동 소식»** 대화상자: 전체 스위치·시각, 주제 표(켜짐·요일·마지막 확인·다음 확인·**지금 확인**). 이 대화상자 아래에 옛 «ChatGPT 연결 해제»로 가는 작은 버튼을 둔다(연결 해제는 기존 대화상자 그대로).
 - API(소유자, `/api/chat/news` 403 검사 안): `GET·PUT /api/chat/news/auto`, `PUT /api/chat/news/auto/<topicId>`, `POST /api/chat/news/auto/<topicId>/run`, `GET /api/chat/news/runs?topic=`.
 - «지금 확인»: 회차 `manual:<ISO>`로 같은 길을 타며 하루 상한에 센다. 대화 중이거나 다른 배경 작업 중이면 거절한다.
-- 니지카(2026-12-23): 저장 알림(`news:<reportId>`)과 3회 연속 실패 한 줄(`news-streak:<topicId>:<KST 날짜>`)은 즉시 보내지 않고 니지카 «생활 브리핑 아침편»의 «밤사이 소식» 절(`새 소식`)에 한 줄로 묶어 보낸다(`brief_digest`, 같은 키는 한 번만). 저장 알림 기록(`news_telegram_notifications`)은 쌓은 뒤 `sent`로 닫는다. **07:00 KST 전에 보내는 소식 알림만 무음**(`disable_notification`) 규칙은 묶음을 끈 경우(`MORNING_DIGEST=false` 또는 브리핑 DB 없음)의 즉시 경로에만 남는다.
-- (옛 규칙) 저장 알림은 즉시 보낸다. **07:00 KST 전에 보내는 소식 알림만 무음**(`disable_notification`). `no_news`·`missed`·실패는 알리지 않는다. 같은 주제가 3회 연속 `failed`면 한 줄만 보낸다.
+- 니지카(2026-12-23): 저장 알림(`news:<reportId>`)과 3회 연속 실패 한 줄(`news-streak:<topicId>:<KST 날짜>`)은 즉시 보내지 않고 니지카 «생활 브리핑 아침편»의 «밤사이 소식» 절(`새 소식`)에 한 줄로 묶어 보낸다(`brief_digest`, 같은 키는 한 번만). 묶음 줄의 소식 제목은 80자로 줄인다(넘으면 끝에 `…`). 쌓기가 예외로 실패하면 기록은 `queued`로 남아 5초 뒤 다시 시도한다(쌓은 뒤에 선점한다). 저장 알림 기록(`news_telegram_notifications`)은 쌓은 뒤 `sent`로 닫는다. **07:00 KST 전에 보내는 소식 알림만 무음**(`disable_notification`) 규칙은 묶음을 끈 경우(코드 상수 `MORNING_DIGEST=false`(`lib/telegram-agent.mjs`) 또는 브리핑 DB 없음)의 즉시 경로에만 남는다.
+- (옛 규칙, 묶음이 꺼진 경우에만 적용) 저장 알림은 즉시 보낸다. **07:00 KST 전에 보내는 소식 알림만 무음**(`disable_notification`). `no_news`·`missed`·실패는 알리지 않는다. 같은 주제가 3회 연속 `failed`면 한 줄만 보낸다.
 
 ## 9. ChatGPT 경로
 
