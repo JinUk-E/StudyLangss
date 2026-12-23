@@ -550,8 +550,36 @@ test('private play builds open only for the owner and look like a missing game t
   const tag = page.headers.get('etag'); assert.ok(tag);
   assert.equal((await call('/play/secret-demo/', { headers: { 'If-None-Match': tag } })).status, 304);
   const redirect = await call('/play/secret-demo', { redirect: 'manual' }); assert.equal(redirect.status, 302); assert.equal(redirect.headers.get('location'), '/play/secret-demo/');
-  const raw = path => new Promise((done, fail) => { const url = new URL(base); request({ host: url.hostname, port: url.port, path, headers: { ...basic('portfolio-test', 'portfolio-test-only-2026'), Connection: 'close' } }, r => { r.resume(); r.on('end', () => done(r.statusCode)); }).on('error', fail).end(); });
-  for (const path of ['/play/secret-demo/../auth.json', '/play/secret-demo/%2e%2e/auth.json', '/play/secret-demo/.hidden', '/play/secret-demo/link.txt', '/play/secret-demo/Build/', '/play/secret-demo/Build', '/play/no-folder/'])
-    assert.equal(await raw(path), 404, path);
+  const raw = (path, headers = {}) => new Promise((done, fail) => { const url = new URL(base); request({ host: url.hostname, port: url.port, path, headers: { ...basic('portfolio-test', 'portfolio-test-only-2026'), Connection: 'close', ...headers } }, r => { const chunks = []; r.on('data', c => chunks.push(c)); r.on('end', () => done({ status: r.statusCode, text: Buffer.concat(chunks).toString() })); }).on('error', fail).end(); });
+  await mkdir(join(directory, 'escape-target'), { recursive: true }); await writeFile(join(directory, 'escape-target', 'index.html'), 'escaped-marker');
+  await symlink(join(directory, 'escape-target'), join(directory, 'private-play', 'escape-demo'));
+  await writeFile(join(directory, 'private-play', 'outside.txt'), 'outside-marker');
+  for (const path of ['/play/secret-demo/../auth.json', '/play/secret-demo/%2e%2e/auth.json', '/play/secret-demo/.hidden', '/play/secret-demo/link.txt', '/play/secret-demo/Build/', '/play/secret-demo/Build', '/play/no-folder/', '/play/escape-demo/',
+    '/play/secret-demo/Build/..%2f..%2foutside.txt', '/play/secret-demo/Build/%2e%2e%2f%2e%2e%2foutside.txt', '/play/secret-demo//index.html', '/play/secret-demo/Build/..\\..\\outside.txt']) {
+    const result = await raw(path); assert.equal(result.status, 404, path); assert.ok(!/outside-marker|escaped-marker|demo/.test(result.text), path);
+  }
   assert.equal((await call('/play/projectf/', {}, false)).status, 200);
+});
+
+test('private play works for a persistent-login owner, hides itself from other accounts and stays indistinguishable from a missing game', async () => {
+  const guest = { username: 'cookie-guest', password: 'cookie-guest-only-2026', permissions: ['study'] };
+  assert.equal((await call('/api/portfolio/accounts', { method: 'POST', body: JSON.stringify(guest) })).status, 201);
+  const cookieFor = async (user, pass) => {
+    const issued = await call('/api/portfolio/login-session', { method: 'POST', headers: { Origin: base, Authorization: `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}` } }, false);
+    assert.equal(issued.status, 200); return issued.headers.get('set-cookie').split(';')[0];
+  };
+  const owner = await cookieFor('portfolio-test', 'portfolio-test-only-2026'), other = await cookieFor(guest.username, guest.password);
+  assert.equal((await call('/play/secret-demo/', { headers: { Cookie: owner } }, false)).status, 200);
+  assert.equal((await call('/play/secret-demo/', { headers: { Cookie: other } }, false)).status, 404);
+  const names = ['cache-control', 'content-security-policy', 'vary', 'set-cookie', 'www-authenticate', 'location'];
+  for (const options of [{}, { headers: { Accept: 'text/html' } }, { method: 'HEAD' }]) {
+    const hidden = await call('/play/secret-demo/', { ...options, headers: { ...options.headers, Cookie: other } }, false);
+    const missing = await call('/play/not-a-game/', { ...options, headers: { ...options.headers, Cookie: other } }, false);
+    assert.equal(hidden.status, 404); assert.equal(missing.status, 404); assert.equal(await hidden.text(), await missing.text());
+    for (const name of names) assert.equal(hidden.headers.get(name), missing.headers.get(name), `${options.method || 'GET'} ${name}`);
+    assert.equal(hidden.headers.get('set-cookie'), null); assert.equal(hidden.headers.get('www-authenticate'), null); assert.equal(hidden.headers.get('location'), null);
+  }
+  assert.equal((await call('/play/projectf/Build/x', { headers: { Cookie: owner } }, false)).status, 404);
+  const publicPlay = await call('/play/projectf/', { headers: { Cookie: owner } }, false); assert.equal(publicPlay.status, 200);
+  assert.doesNotMatch(publicPlay.headers.get('content-security-policy'), /wasm-unsafe-eval/);
 });
