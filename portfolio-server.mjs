@@ -11,7 +11,8 @@ import { careerResume } from './content/career-content.mjs';
 import { servePwaAsset } from './lib/pwa-assets.mjs';
 import { createPushService } from './lib/push-service.mjs';
 import { pushPaths } from './lib/push-paths.mjs';
-import { requireAccess } from './lib/access.mjs';
+import { requireAccess, hasPermission } from './lib/access.mjs';
+import { createPrivatePlay } from './lib/private-play.mjs';
 import { createSiteUpdater } from './lib/site-update.mjs';
 import { createRuntimeHealth } from './lib/runtime-health.mjs';
 import { sendError } from './lib/error-response.mjs';
@@ -30,6 +31,8 @@ try { authenticate = await loadAuth(resolve(process.env.AUTH_FILE || resolve(roo
 catch (error) { console.error(error.message); process.exit(1); }
 const store = createPortfolioStore(resolve(process.env.PORTFOLIO_DATA_DIR || resolve(root, 'data/portfolio')));
 const publicLinks = createPublicRepositoryFilter();
+// Owner-only web builds: every folder under data/private-play/<slug>/ is a game; the folder is the configuration.
+const privatePlay = createPrivatePlay(resolve(process.env.PRIVATE_PLAY_DIR || resolve(root, 'data/private-play')));
 // Read-only view of the insight board; the chat server is the only writer.
 const insights = createInsightsReader(resolve(process.env.INSIGHTS_DB || resolve(root, 'data/insights/insights.sqlite')));
 // Public address used in feeds, the sitemap and canonical links (only this server builds them; override with SITE_ORIGIN).
@@ -144,6 +147,11 @@ const server = createServer(async (req, res) => {
         if (!requireAccess(req, res, 'admin')) return;
       }
       res.writeHead(200, { 'Content-Type': image.mime }); return res.end(method === 'HEAD' ? undefined : Buffer.from(image.content));
+    }
+    const play = read && /^\/play\/([a-z0-9-]+)(?:\/(.*))?$/.exec(path);
+    if (play && !webGameForSlug(play[1]) && hasPermission(await authenticate(req, res, { optional: true }), 'admin')) {
+      if (play[2] === undefined) { res.writeHead(302, { Location: `/play/${play[1]}/` }); return res.end(); }
+      if (await privatePlay(req, res, play[1], play[2])) return;
     }
     let asset = files.get(path);
     if (read && path.startsWith('/play/')) {
