@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -96,4 +97,43 @@ test('skipped runs: one silent line each, with the reason and the next time; a b
 test('without a paired chat the skip notice is dropped quietly', async () => {
   const lone = createTelegramAgent({ directory: mkdtempSync(join(tmpdir(), 'ins-sched-lone-')), keychain: { read: async () => 'token' }, upstream: {}, planner: {}, insights: { store, submitter: {}, origin: ORIGIN }, api: async (_t, m, p) => { calls.push({ method: m, payload: p }); return {}; } });
   await lone.notifyInsightSchedule({ kind: 'skipped_limit', topicId: 1, reason: '이유', next: null }); assert.equal(sent().length, 0);
+});
+
+test('with the morning digest on, automatic reports and skipped rounds are queued as one line each; manual reports and approvals stay immediate', async () => {
+  const dir2 = mkdtempSync(join(tmpdir(), 'ins-digest-tg-')), out = [];
+  let secret2;
+  const api = async (_t, method, payload) => {
+    out.push({ method, payload });
+    if (method === 'getMe') return { is_bot: true, username: 'Bochi_j_bot' };
+    if (method === 'setWebhook') { secret2 = payload.secret_token; return true; }
+    if (method === 'getWebhookInfo') return { url: ORIGIN + '/api/chat/telegram/webhook', allowed_updates: ['message'] };
+    return method === 'sendMessage' && payload.reply_markup ? { message_id: 500 + seq++ } : {};
+  };
+  const digestAgent = createTelegramAgent({ directory: dir2, keychain: { read: async () => 'token' }, upstream: {}, planner: {}, reminderDb: new DatabaseSync(':memory:'), reminderOptions: { auto: false }, insights: { store, submitter: createInsightSubmitter({ store, leakGuard: createLeakGuard() }), origin: ORIGIN }, api });
+  const pair = await digestAgent.connect(ORIGIN);
+  await digestAgent.update(secret2, msg(1, 42, `/start ${pair.code}`));
+  out.length = 0; calls.length = 0;
+  const lines = () => new DatabaseSync(join(dir2, 'agent.sqlite')).prepare('SELECT kind,key,line FROM brief_digest ORDER BY rowid').all();
+  const sentOut = () => out.filter(c => c.method === 'sendMessage');
+
+  const auto = job('schedule', '유니티 AI 연계');
+  const held = store.setState(auto.id, 'held', { failure: 'check_failed', checks: { ok: false, results: [], reasons: ['length: 모자라요 «비밀 초안 문장»', 'citations: 출처가 «이런 문장이라» 모자라요'] } });
+  await digestAgent.notifyInsight({ kind: 'held', job: held }); await digestAgent.notifyInsight({ kind: 'held', job: held });
+  assert.equal(sentOut().length, 0); assert.equal(lines().length, 1);
+  const [l] = lines(); assert.equal(l.kind, 'insight'); assert.equal(l.key, `insight-report:${held.id}:${held.draftRev}`);
+  assert.equal(l.line, `• #${held.code} «유니티 AI 연계»를 멈췄어요 (length, citations)`);
+  assert.ok(!/모자라요|비밀|이런 문장/.test(l.line));
+
+  await digestAgent.notifyInsightSchedule({ kind: 'skipped_news', topics: ['가', '나', '다'], next: null });
+  await digestAgent.notifyInsightSchedule({ kind: 'skipped_leak', topicId: 4 });
+  assert.equal(sentOut().length, 0); assert.equal(lines().length, 3);
+  assert.match(lines()[1].key, /^insight-schedule:skipped_news:\d{4}-\d\d-\d\dT\d\d:\d\d$/); assert.match(lines()[1].line, /주제 3개에 새 소식이 적어 쉬었어요\.$/);
+
+  const manual = job('web', '손으로 고른 주제'); const failed = store.setState(manual.id, 'failed', { failure: 'timeout' });
+  await digestAgent.notifyInsight({ kind: 'failed', job: failed });
+  assert.equal(sentOut().length, 1); assert.ok(sentOut()[0].payload.text.startsWith(`인사이트 #${failed.code}를`)); assert.equal(lines().length, 3);
+
+  out.length = 0; const approval = job('schedule'); review(approval); await digestAgent.sendInsightApprovals();
+  assert.ok(sentOut()[0].payload.text.startsWith('자동 인사이트 승인 요청')); assert.ok(sentOut()[0].payload.reply_markup);
+  rmSync(dir2, { recursive: true, force: true });
 });
