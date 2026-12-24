@@ -110,9 +110,10 @@ async function renderGames(user) {
   const card = $('#play-card'); card.hidden = !(user?.isAdmin || user?.permissions?.includes('play'));
   if (card.hidden) return;
   try {
-    const { games } = await plain('/api/portfolio/private-play'), list = $('#play-list'); list.replaceChildren();
+    const { games, ownerOnly = [] } = await plain('/api/portfolio/private-play'), list = $('#play-list'); list.replaceChildren();
     message(games.length ? '플레이할 게임을 고르세요.' : '아직 올라온 게임이 없어요.', false, $('#play-state'));
-    for (const slug of games) { const li = document.createElement('li'), link = document.createElement('a'); const href = `/play/${slug}/`; link.href = href; link.textContent = slug; link.addEventListener('click', event => openGame(event, href)); li.append(link); list.append(li); }
+    for (const slug of games) { const li = document.createElement('li'), link = document.createElement('a'); const href = `/play/${slug}/`; link.href = href; link.textContent = slug; link.addEventListener('click', event => openGame(event, href)); li.append(link);
+      if (ownerOnly.includes(slug)) { const tag = document.createElement('small'); tag.textContent = ' 나만 보기'; li.append(tag); } list.append(li); }
   } catch (error) { message(error.message, true, $('#play-state')); }
 }
 async function refresh() {

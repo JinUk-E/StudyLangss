@@ -591,6 +591,7 @@ test('a play-only account opens private games and the game list but nothing admi
   const basic = item => `Basic ${Buffer.from(`${item.username}:${item.password}`).toString('base64')}`;
   const issued = await call('/api/portfolio/login-session', { method: 'POST', headers: { Origin: base, Authorization: basic(player) } }, false);
   assert.equal(issued.status, 200); const cookie = issued.headers.get('set-cookie').split(';')[0];
+  await writeFile(join(directory, 'private-play', 'shared.txt'), ['secret-demo', 'escape-link', 'empty-demo', webGames[0].slug, 'ghost-demo'].join('\n'));   // names that must still stay out of the list
   assert.equal((await call('/play/secret-demo/', { headers: { Cookie: cookie } }, false)).status, 200);
   assert.equal((await call('/play/secret-demo/', { headers: { Authorization: basic(player) } }, false)).status, 200);
   const missing = await call('/play/not-a-game/', {}, false);
@@ -612,4 +613,27 @@ test('a play-only account opens private games and the game list but nothing admi
   assert.equal((await call('/api/portfolio/private-play', { headers: { Authorization: basic(learner) } }, false)).status, 403);
   assert.equal((await call('/api/portfolio/private-play', {}, false)).status, 401);
   assert.equal((await call('/api/portfolio/private-play')).status, 200);
+});
+
+test('private games are owner-only unless named in shared.txt, which is read on every request', async () => {
+  const plays = join(directory, 'private-play'), shared = join(plays, 'shared.txt'), password = 'share-guest-only-2026-pass';
+  assert.equal((await call('/api/portfolio/accounts', { method: 'POST', body: JSON.stringify({ username: 'share-guest', password, permissions: ['play'] }) })).status, 201);
+  const issued = await call('/api/portfolio/login-session', { method: 'POST', headers: { Origin: base, Authorization: `Basic ${Buffer.from(`share-guest:${password}`).toString('base64')}` } }, false);
+  const headers = { Cookie: issued.headers.get('set-cookie').split(';')[0] }, guest = path => call(path, { headers }, false);
+  await mkdir(join(plays, 'owner-demo', 'Build'), { recursive: true }); await writeFile(join(plays, 'owner-demo', 'index.html'), 'mine'); await writeFile(join(plays, 'owner-demo', 'Build', 'a.js'), 'void 0;');
+  const names = async (request) => (await (await request('/api/portfolio/private-play')).json());
+  const missing = await guest('/play/nope/');
+  const same = async path => { const hidden = await guest(path); assert.equal(hidden.status, 404, path); assert.equal(await hidden.text(), await missing.clone().text()); for (const name of ['cache-control', 'content-security-policy', 'vary', 'set-cookie', 'www-authenticate', 'location']) assert.equal(hidden.headers.get(name), missing.headers.get(name), `${path} ${name}`); };
+  await rm(shared, { force: true });   // no list: nothing is shared
+  for (const path of ['/play/owner-demo/', '/play/secret-demo/', '/play/owner-demo/Build/a.js']) await same(path);
+  assert.equal((await call('/play/owner-demo/', {})).status, 200); assert.equal((await call('/play/secret-demo/')).status, 200);
+  assert.deepEqual((await names(path => guest(path))).games, []);
+  const all = await names(path => call(path)); assert.ok(all.games.includes('owner-demo') && all.ownerOnly.includes('owner-demo') && all.ownerOnly.includes('secret-demo'));
+  await writeFile(shared, '# comment\n\n  owner-demo  \n   # indented comment\nghost-demo\n');   // takes effect without a restart
+  assert.equal((await guest('/play/owner-demo/')).status, 200); assert.equal((await guest('/play/owner-demo/Build/a.js')).status, 200);
+  await same('/play/secret-demo/'); await same('/play/ghost-demo/'); await same('/play/shared.txt'); await same('/play/shared.txt/');
+  const mine = await names(path => guest(path)); assert.deepEqual(mine.games, ['owner-demo']); assert.equal('ownerOnly' in mine, false);
+  const owner = await names(path => call(path)); assert.ok(owner.games.includes('secret-demo') && !owner.ownerOnly.includes('owner-demo') && owner.ownerOnly.includes('secret-demo') && !owner.games.includes('ghost-demo'));
+  assert.equal((await call('/play/shared.txt')).status, 404); assert.equal((await call('/play/owner-demo/shared.txt')).status, 404);
+  await rm(shared, { force: true });
 });

@@ -120,3 +120,9 @@ test('modified or non-primary clicks on a game link are left to the browser', as
   }
   assert.deepEqual(b.counters.assigned, []);
 });
+test('owner sees a text tag on games that only the owner can open; shared games have none', async () => {
+  const b = playBrowser({ ...playUser, isAdmin: true }, { list: { data: { games: ['secret-demo', 'shared-demo'], ownerOnly: ['secret-demo'] } } }); await settle();
+  const [first, second] = b.element('#play-list').children;
+  assert.equal(first.children[1].textContent.trim(), '나만 보기'); assert.equal(second.children.length, 1);
+  const p = playBrowser(playUser); await settle(); assert.equal(p.element('#play-list').children[0].children.length, 1);
+});
