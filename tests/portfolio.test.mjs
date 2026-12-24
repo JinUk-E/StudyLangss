@@ -598,11 +598,17 @@ test('a play-only account opens private games and the game list but nothing admi
     const hidden = await call('/play/secret-demo/', { headers }, false);
     assert.equal(hidden.status, 404); assert.equal(await hidden.text(), await missing.clone().text());
   }
-  for (const path of ['/admin/', '/api/portfolio/accounts', '/accounts/']) assert.equal((await call(path, { headers: { Cookie: cookie } }, false)).status, 403, path);
-  await mkdir(join(directory, 'private-play', '.tmp-upload')); await writeFile(join(directory, 'private-play', 'notes.txt'), 'file');
+  for (const path of ['/admin/', '/admin/system/', '/api/portfolio/accounts', '/api/portfolio/updates', '/accounts/']) assert.equal((await call(path, { headers: { Cookie: cookie } }, false)).status, 403, path);
+  const created = await (await call('/api/portfolio/accounts')).json(), self = created.accounts.find(item => item.username === player.username);
+  assert.equal((await call(`/api/portfolio/accounts/${self.id}`, { method: 'PATCH', body: JSON.stringify({ permissions: ['study'] }), headers: { Cookie: cookie, Origin: base } }, false)).status, 403);
+  const plays = join(directory, 'private-play');   // this test builds its own odd entries so it also passes when run alone
+  await mkdir(join(directory, 'link-target')); await writeFile(join(directory, 'link-target', 'index.html'), 'outside');
+  await symlink(join(directory, 'link-target'), join(plays, 'escape-link'));
+  for (const name of ['.tmp-upload', 'empty-demo', webGames[0].slug]) await mkdir(join(plays, name));
+  await writeFile(join(plays, webGames[0].slug, 'index.html'), 'shadowed'); await writeFile(join(plays, 'notes.txt'), 'file');
   const list = await call('/api/portfolio/private-play', { headers: { Cookie: cookie } }, false);
   assert.equal(list.status, 200); const { games } = await list.json();
-  assert.ok(games.includes('secret-demo')); for (const hidden of ['escape-demo', '.tmp-upload', 'notes.txt']) assert.ok(!games.includes(hidden), hidden);
+  assert.ok(games.includes('secret-demo')); for (const hidden of ['escape-link', 'escape-demo', '.tmp-upload', 'empty-demo', 'notes.txt', webGames[0].slug]) assert.ok(!games.includes(hidden), hidden);
   assert.equal((await call('/api/portfolio/private-play', { headers: { Authorization: basic(learner) } }, false)).status, 403);
   assert.equal((await call('/api/portfolio/private-play', {}, false)).status, 401);
   assert.equal((await call('/api/portfolio/private-play')).status, 200);

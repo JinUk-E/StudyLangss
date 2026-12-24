@@ -80,6 +80,7 @@ test('iPhone outside home-screen mode cannot request permission; readiness timeo
 const playUser = { id: 'p1', username: 'player', isAdmin: false, permissions: ['play'] };
 const playBrowser = (user, extra = {}) => browser({ respond(path, init) {
   if (path === '/config') return { data: { configured: true, applicationServerKey: 'AQIDBA', origin: 'https://forge.example', user } };
+  if (path === '/devices' && extra.devicesFail) return { ok: false, status: 503, data: { error: '실패' } };
   if (path === '/api/portfolio/private-play') return extra.list ?? { data: { games: ['secret-demo'] } };
   if (path === '/api/portfolio/session') return { data: { loginKept: extra.kept === true } };
   if (path === '/api/portfolio/login-session') return extra.keep ?? { data: { loginKept: true } };
@@ -92,19 +93,30 @@ test('private game card lists slugs and keeps login before navigating', async ()
   const b = playBrowser(playUser); await settle();
   assert.equal(b.element('#play-card').hidden, false); const link = b.element('#play-list').children[0].children[0];
   assert.equal(link.href, '/play/secret-demo/');
-  let prevented = false; await link.events.get('click')({ preventDefault() { prevented = true; } });
+  let prevented = false; await link.events.get('click')({ button: 0, preventDefault() { prevented = true; } });
   assert.equal(prevented, true); assert.deepEqual(b.counters.assigned, ['/play/secret-demo/']);
   assert.equal(b.requests.some(request => request.path === '/api/portfolio/login-session' && request.method === 'POST'), true);
 });
 test('private game link skips keep-login when already kept and stays put when keeping fails', async () => {
   const kept = playBrowser(playUser, { kept: true }); await settle();
-  await kept.element('#play-list').children[0].children[0].events.get('click')({ preventDefault() {} });
+  await kept.element('#play-list').children[0].children[0].events.get('click')({ button: 0, preventDefault() {} });
   assert.equal(kept.requests.some(request => request.path === '/api/portfolio/login-session'), false); assert.equal(kept.counters.assigned.length, 1);
   const failed = playBrowser(playUser, { keep: { ok: false, status: 503, data: {} } }); await settle();
-  await failed.element('#play-list').children[0].children[0].events.get('click')({ preventDefault() {} });
+  await failed.element('#play-list').children[0].children[0].events.get('click')({ button: 0, preventDefault() {} });
   assert.deepEqual(failed.counters.assigned, []); assert.equal(failed.element('#play-state').dataset.error, 'true');
 });
 test('private game card shows an empty line when no game exists', async () => {
   const b = playBrowser({ ...playUser, isAdmin: true }, { list: { data: { games: [] } } }); await settle();
   assert.equal(b.element('#play-state').textContent, '아직 올라온 게임이 없어요.');
+});
+test('private game card survives a failing devices call', async () => {
+  const b = playBrowser(playUser, { devicesFail: true }); await settle();
+  assert.equal(b.element('#play-card').hidden, false); assert.equal(b.element('#play-list').children[0].children[0].href, '/play/secret-demo/');
+});
+test('modified or non-primary clicks on a game link are left to the browser', async () => {
+  const b = playBrowser(playUser); await settle(); const click = b.element('#play-list').children[0].children[0].events.get('click');
+  for (const extra of [{ button: 1 }, { button: 0, metaKey: true }, { button: 0, ctrlKey: true }, { button: 0, shiftKey: true }, { button: 0, altKey: true }]) {
+    let prevented = false; await click({ preventDefault() { prevented = true; }, ...extra }); assert.equal(prevented, false);
+  }
+  assert.deepEqual(b.counters.assigned, []);
 });

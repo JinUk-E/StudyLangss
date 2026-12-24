@@ -83,6 +83,6 @@ test('play-only permission is created from the form and offered as a checkbox on
   const p = page(); await settle();
   p.field('username').value = 'player'; p.field('password').value = p.field('confirmPassword').value = 'unique-secret-123'; p.field('play').checked = true;
   await p.form.submit(); assert.deepEqual(JSON.parse(p.requests.find(request => request.method === 'POST').body).permissions, ['play']);
-  assert.equal(p.list.children[3] === undefined, true); assert.equal(p.list.children[2].querySelectorAll('input').some(input => input.name === 'play' && input.checked), true);
+  assert.equal(p.list.children.length, 3); assert.equal(p.list.children[2].querySelectorAll('input').some(input => input.name === 'play' && input.checked), true);
   assert.equal(p.list.children[1].querySelectorAll('input').some(input => input.name === 'play' && !input.checked), true);
 });

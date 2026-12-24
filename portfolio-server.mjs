@@ -129,9 +129,9 @@ const server = createServer(async (req, res) => {
       if (method === 'HEAD') { res.writeHead(200); return res.end(); }
       return json(res, 200, await publicData());
     }
-    // Public insight board: answered before privateRoute so /api/portfolio/ authentication does not apply (members-only posts check the account here).
+    // Public insight board: answered before privateRoute so /api/portfolio/ authentication does not apply (members-only posts need a study or chat account here).
     if (path.startsWith('/api/portfolio/insights/public') && read) {
-      const user = await authenticate(req, res, { optional: true }), includeMembers = Boolean(user && user.enabled !== false);
+      const user = await authenticate(req, res, { optional: true }), includeMembers = hasPermission(user, 'study') || hasPermission(user, 'chat');
       if (path === '/api/portfolio/insights/public') { const query = new URL(req.url, 'http://localhost').searchParams; return json(res, 200, insights.listPublic({ tag: query.get('tag'), cursor: query.get('cursor'), includeMembers })); }
       const one = /^\/api\/portfolio\/insights\/public\/([a-f0-9-]{36})$/.exec(path);
       const found = one && insights.getPublic(one[1], { includeMembers });
@@ -194,7 +194,7 @@ const server = createServer(async (req, res) => {
       return json(res, 202, await updater.enqueue(req, updateAction[1], input));
     }
     if (path === '/accounts' && read) { res.writeHead(302, { Location: '/accounts/' }); return res.end(); }
-    if (path === '/api/portfolio/private-play' && method === 'GET') { if (!requireAccess(req, res, 'play')) return; return json(res, 200, { games: await listPrivatePlay() }); }
+    if (path === '/api/portfolio/private-play' && method === 'GET') { if (!requireAccess(req, res, 'play')) return; return json(res, 200, { games: (await listPrivatePlay()).filter(slug => !webGameForSlug(slug)) }); }
     if (path === '/api/portfolio/me' && method === 'GET') return json(res, 200, { user: req.user });
     if (path === '/api/portfolio/accounts') {
       if (method === 'GET') return json(res, 200, { accounts: authenticate.accounts.list() });

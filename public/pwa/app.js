@@ -90,11 +90,16 @@ async function inspectCurrent() {
   if (state.current && !$('#device-label').value) $('#device-label').value = state.current.label || '';
 }
 async function plain(path, options = {}) {
-  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 15000);
+  let response;
+  try { response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options, signal: controller.signal }); }
+  catch (error) { throw new Error(error.name === 'AbortError' ? '서버 응답을 기다리다 중단했습니다. 연결 상태를 확인한 뒤 다시 시도하세요.' : error.message); }
+  finally { clearTimeout(timer); }
   if (!response.ok) throw new Error(`요청을 완료하지 못했습니다 (${response.status}).`);
   return response.json();
 }
 async function openGame(event, href) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   try {
     if (!(await plain('/api/portfolio/session')).loginKept) await plain('/api/portfolio/login-session', { method: 'POST' });
@@ -113,10 +118,10 @@ async function renderGames(user) {
 async function refresh() {
   setBusy(true);
   try {
-    const [config, devices] = await Promise.all([api('/config'), api('/devices')]);
+    const configRequest = api('/config'); void configRequest.then(config => renderGames(config.user), () => {});   // the game card does not depend on push calls
+    const [config, devices] = await Promise.all([configRequest, api('/devices')]);
     state.config = config; state.devices = devices.devices;
     if (config.user) accountMessage(config.user);
-    await renderGames(config.user);
     await inspectCurrent(); renderDevices(); connectionMessage();
   } catch (error) { message(error.message, true); renderDevices(); }
   finally { setBusy(false); }

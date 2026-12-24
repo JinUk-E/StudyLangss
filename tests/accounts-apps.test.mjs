@@ -118,6 +118,12 @@ test('path-scoped session probes never challenge and only return a live authenti
   }
 });
 
+test('a play-only account is refused by the study and chat servers', async () => {
+  passwords.player = 'player-test-password-2026';
+  await accounts.create({ username: 'player', password: passwords.player, permissions: ['play'] });
+  assert.equal((await call(study.base, 'player', '/api/backup')).status, 403);
+  assert.equal((await call(chat.base, 'player', '/api/chat/threads')).status, 403);
+});
 test('persistent session works across chat and study and loses access immediately on account changes',async()=>{
   const member=await accounts.create({username:'cookie-member',password:passwords.alice,permissions:['chat','study']});
   const token='z'.repeat(43);accounts.createSession(member,token,Date.now()+60000);

@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { createCredentials, loadAuth } from '../lib/auth.mjs';
 import { createInsightsStore } from '../lib/insights-store.mjs';
 
-let directory, accounts, upstream, chat, portfolio, store, member, outsider;
+let directory, accounts, upstream, chat, portfolio, store, member, outsider, player;
 const modelRequests = [], children = new Set();
-const passwords = { owner: 'owner-insight-password-2026', member: 'member-insight-password-2026', outsider: 'outsider-insight-password-2026' };
+const passwords = { owner: 'owner-insight-password-2026', member: 'member-insight-password-2026', outsider: 'outsider-insight-password-2026', player: 'player-insight-password-2026' };
 const auth = name => ({ Authorization: `Basic ${Buffer.from(`${name}:${passwords[name]}`).toString('base64')}` });
 const call = (service, name, path, method = 'GET', value) => fetch(service.base + path, { method, headers: { ...(name ? auth(name) : {}), 'Content-Type': 'application/json', Connection: 'close' }, body: value === undefined ? undefined : JSON.stringify(value) });
 async function start(script, env, args = []) {
@@ -47,6 +47,7 @@ before(async () => {
   try { authenticate = await loadAuth(join(directory, 'auth.json')); } finally { if (previous === undefined) delete process.env.AUTH_USERS_FILE; else process.env.AUTH_USERS_FILE = previous; }
   accounts = authenticate.accounts;
   member = await accounts.create({ username: 'member', password: passwords.member, permissions: ['chat'] });
+  player = await accounts.create({ username: 'player', password: passwords.player, permissions: ['play'] });
   outsider = await accounts.create({ username: 'outsider', password: passwords.outsider, permissions: ['study'] });
   upstream = createServer(async (req, res) => {
     if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'test-model', capabilities: ['completion'] }] }));
@@ -192,4 +193,12 @@ test('RSS, sitemap, robots and head tags: public posts only, escaped, cached, cl
   for (const html of [members, unknown]) { assert.match(html, /noindex,nofollow/); assert.doesNotMatch(html, /rel="canonical"|로그인 전용/); }
   assert.match(await text('/insights/'), /<meta name="robots" content="index,follow">/);
   store.setSchedule({ indexAllowed: false }); assert.match(await text('/robots.txt'), /Disallow: \/insights/);
+});
+
+test('members-only posts need a study or chat account; a play-only account does not see them', async () => {
+  const closed = publish({ title: '플레이 계정에겐 닫힌 글', visibility: 'members', tags: ['멤버'] });
+  assert.ok((await (await call(portfolio, 'outsider', '/api/portfolio/insights/public')).json()).items.some(i => i.title === closed.title));
+  assert.equal((await call(portfolio, 'outsider', `/api/portfolio/insights/public/${closed.id}`)).status, 200);
+  assert.ok(!(await (await call(portfolio, 'player', '/api/portfolio/insights/public')).json()).items.some(i => i.title === closed.title));
+  assert.equal((await call(portfolio, 'player', `/api/portfolio/insights/public/${closed.id}`)).status, 401);
 });
