@@ -14,14 +14,14 @@ class Element {
   click() { return this.events.get('click')?.(); }
 }
 function browser(options = {}) {
-  const elements = new Map(), all = [], requests = [], counters = { permission: 0, subscribed: 0, unsubscribed: 0 }, windowEvents = new Map();
+  const elements = new Map(), all = [], requests = [], counters = { assigned: [], permission: 0, subscribed: 0, unsubscribed: 0 }, windowEvents = new Map();
   const element = selector => { if (!elements.has(selector)) elements.set(selector, new Element()); return elements.get(selector); };
   const device = { id: 'device-1', label: '내 휴대폰', createdAt: '2026-10-20T01:00:00.000Z', lastAttemptAt: null, lastStatus: null };
   let currentSubscription = options.subscription ? { endpoint: 'https://fcm.googleapis.com/test-secret-endpoint', options: { applicationServerKey: new Uint8Array(options.oldKey || [1, 2, 3, 4]).buffer }, toJSON() { return { endpoint: this.endpoint, keys: {} }; }, async unsubscribe() { counters.unsubscribed++; currentSubscription = null; return true; } } : null;
   const registration = { active: {}, pushManager: { async getSubscription() { return currentSubscription; }, async subscribe() { counters.subscribed++; currentSubscription = { endpoint: 'https://fcm.googleapis.com/new-endpoint', options: { applicationServerKey: new Uint8Array([1, 2, 3, 4]).buffer }, toJSON() { return { endpoint: this.endpoint, keys: {} }; }, async unsubscribe() { counters.unsubscribed++; currentSubscription = null; return true; } }; return currentSubscription; } } };
   const Notification = { permission: options.permission || 'default', requestPermission() { counters.permission++; return options.permissionPromise || Promise.resolve(Notification.permission = 'granted'); } };
   const window = { isSecureContext: true, Notification, PushManager: class {}, matchMedia: () => ({ matches: options.standalone || false }), addEventListener: (name, callback) => windowEvents.set(name, callback) };
-  const context = vm.createContext({ window, document: { querySelector: element, querySelectorAll: () => all.filter(item => item.dataset.removeDevice), createElement() { const value = new Element(); all.push(value); return value; } }, navigator: { userAgent: options.ios ? 'iPhone' : 'Chrome', platform: options.ios ? 'iPhone' : 'Linux', maxTouchPoints: 0, serviceWorker: { async register() { return registration; }, ready: options.neverReady ? new Promise(() => {}) : Promise.resolve(registration) } }, Notification, location: { origin: 'https://forge.example' }, AbortController, Uint8Array, atob: value => Buffer.from(value, 'base64').toString('binary'), setTimeout: options.fastTimers ? (fn, ms) => setTimeout(fn, Math.min(20, ms)) : setTimeout, clearTimeout, console,
+  const context = vm.createContext({ window, document: { querySelector: element, querySelectorAll: () => all.filter(item => item.dataset.removeDevice), createElement() { const value = new Element(); all.push(value); return value; } }, navigator: { userAgent: options.ios ? 'iPhone' : 'Chrome', platform: options.ios ? 'iPhone' : 'Linux', maxTouchPoints: 0, serviceWorker: { async register() { return registration; }, ready: options.neverReady ? new Promise(() => {}) : Promise.resolve(registration) } }, Notification, location: { origin: 'https://forge.example', assign: href => counters.assigned.push(href) }, AbortController, Uint8Array, atob: value => Buffer.from(value, 'base64').toString('binary'), setTimeout: options.fastTimers ? (fn, ms) => setTimeout(fn, Math.min(20, ms)) : setTimeout, clearTimeout, console,
     async fetch(url, init = {}) {
       const path = url.replace('/api/portfolio/push', ''); requests.push({ path, ...init });
       const custom = options.respond?.(path, init);
@@ -75,4 +75,36 @@ test('iPhone outside home-screen mode cannot request permission; readiness timeo
   const stalled = browser({ neverReady: true, fastTimers: true });
   await new Promise(resolve => setTimeout(resolve, 45));
   assert.match(stalled.element('#push-state').textContent, /준비가 지연/); assert.equal(stalled.element('#refresh-devices').disabled, false);
+});
+
+const playUser = { id: 'p1', username: 'player', isAdmin: false, permissions: ['play'] };
+const playBrowser = (user, extra = {}) => browser({ respond(path, init) {
+  if (path === '/config') return { data: { configured: true, applicationServerKey: 'AQIDBA', origin: 'https://forge.example', user } };
+  if (path === '/api/portfolio/private-play') return extra.list ?? { data: { games: ['secret-demo'] } };
+  if (path === '/api/portfolio/session') return { data: { loginKept: extra.kept === true } };
+  if (path === '/api/portfolio/login-session') return extra.keep ?? { data: { loginKept: true } };
+} });
+test('private game card is hidden and never fetched without play permission', async () => {
+  const b = playBrowser({ id: 's1', username: 'learner', isAdmin: false, permissions: ['study'] }); await settle();
+  assert.equal(b.element('#play-card').hidden, true); assert.equal(b.requests.some(request => request.path.includes('private-play')), false);
+});
+test('private game card lists slugs and keeps login before navigating', async () => {
+  const b = playBrowser(playUser); await settle();
+  assert.equal(b.element('#play-card').hidden, false); const link = b.element('#play-list').children[0].children[0];
+  assert.equal(link.href, '/play/secret-demo/');
+  let prevented = false; await link.events.get('click')({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true); assert.deepEqual(b.counters.assigned, ['/play/secret-demo/']);
+  assert.equal(b.requests.some(request => request.path === '/api/portfolio/login-session' && request.method === 'POST'), true);
+});
+test('private game link skips keep-login when already kept and stays put when keeping fails', async () => {
+  const kept = playBrowser(playUser, { kept: true }); await settle();
+  await kept.element('#play-list').children[0].children[0].events.get('click')({ preventDefault() {} });
+  assert.equal(kept.requests.some(request => request.path === '/api/portfolio/login-session'), false); assert.equal(kept.counters.assigned.length, 1);
+  const failed = playBrowser(playUser, { keep: { ok: false, status: 503, data: {} } }); await settle();
+  await failed.element('#play-list').children[0].children[0].events.get('click')({ preventDefault() {} });
+  assert.deepEqual(failed.counters.assigned, []); assert.equal(failed.element('#play-state').dataset.error, 'true');
+});
+test('private game card shows an empty line when no game exists', async () => {
+  const b = playBrowser({ ...playUser, isAdmin: true }, { list: { data: { games: [] } } }); await settle();
+  assert.equal(b.element('#play-state').textContent, '아직 올라온 게임이 없어요.');
 });

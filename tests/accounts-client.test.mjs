@@ -30,7 +30,7 @@ function page(options = {}) {
   const element = selector => { if (!nodes.has(selector)) nodes.set(selector, new Element()); return nodes.get(selector); };
   const form = element('#create-account'); form.tagName = 'form';
   const fields = element('#create-fields'); fields.tagName = 'fieldset'; form.append(fields);
-  for (const name of ['username', 'password', 'confirmPassword', 'study', 'chat', 'enabled']) { const input = new Element('input'); input.name = name; input.checked = name === 'enabled'; fields.append(input); }
+  for (const name of ['username', 'password', 'confirmPassword', 'study', 'chat', 'play', 'enabled']) { const input = new Element('input'); input.name = name; input.checked = name === 'enabled'; fields.append(input); }
   const accounts = [structuredClone(owner), structuredClone(member)];
   vm.runInNewContext(source, { document: { querySelector: element, createElement: tag => new Element(tag), createTextNode: text => { const child = new Element('#text'); child.textContent = text; return child; } }, AbortController, setTimeout, clearTimeout,
     async fetch(url, init = {}) {
@@ -78,4 +78,11 @@ test('failed permission save preserves an error and account state; pause only ch
   await permissions.submit(); assert.equal(card.querySelector('[data-account-status]').textContent, '권한 변경 실패');
   const toggle = card.children.find(child => child.className === 'form-actions').querySelector('button'); await toggle.click();
   assert.deepEqual(JSON.parse(p.requests.filter(request => request.method === 'PATCH').at(-1).body), { enabled: false }); assert.match(p.list.children[1].querySelector('[data-account-status]').textContent, /중지/);
+});
+test('play-only permission is created from the form and offered as a checkbox on each account card', async () => {
+  const p = page(); await settle();
+  p.field('username').value = 'player'; p.field('password').value = p.field('confirmPassword').value = 'unique-secret-123'; p.field('play').checked = true;
+  await p.form.submit(); assert.deepEqual(JSON.parse(p.requests.find(request => request.method === 'POST').body).permissions, ['play']);
+  assert.equal(p.list.children[3] === undefined, true); assert.equal(p.list.children[2].querySelectorAll('input').some(input => input.name === 'play' && input.checked), true);
+  assert.equal(p.list.children[1].querySelectorAll('input').some(input => input.name === 'play' && !input.checked), true);
 });

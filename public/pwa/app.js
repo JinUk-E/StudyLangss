@@ -89,12 +89,34 @@ async function inspectCurrent() {
   if (state.subscription) state.current = (await post('/match', { endpoint: state.subscription.endpoint })).device;
   if (state.current && !$('#device-label').value) $('#device-label').value = state.current.label || '';
 }
+async function plain(path, options = {}) {
+  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options });
+  if (!response.ok) throw new Error(`요청을 완료하지 못했습니다 (${response.status}).`);
+  return response.json();
+}
+async function openGame(event, href) {
+  event.preventDefault();
+  try {
+    if (!(await plain('/api/portfolio/session')).loginKept) await plain('/api/portfolio/login-session', { method: 'POST' });
+    location.assign(href);
+  } catch { message('로그인 유지를 켜지 못했어요. 잠시 뒤 다시 눌러 주세요.', true, $('#play-state')); }
+}
+async function renderGames(user) {
+  const card = $('#play-card'); card.hidden = !(user?.isAdmin || user?.permissions?.includes('play'));
+  if (card.hidden) return;
+  try {
+    const { games } = await plain('/api/portfolio/private-play'), list = $('#play-list'); list.replaceChildren();
+    message(games.length ? '플레이할 게임을 고르세요.' : '아직 올라온 게임이 없어요.', false, $('#play-state'));
+    for (const slug of games) { const li = document.createElement('li'), link = document.createElement('a'); const href = `/play/${slug}/`; link.href = href; link.textContent = slug; link.addEventListener('click', event => openGame(event, href)); li.append(link); list.append(li); }
+  } catch (error) { message(error.message, true, $('#play-state')); }
+}
 async function refresh() {
   setBusy(true);
   try {
     const [config, devices] = await Promise.all([api('/config'), api('/devices')]);
     state.config = config; state.devices = devices.devices;
     if (config.user) accountMessage(config.user);
+    await renderGames(config.user);
     await inspectCurrent(); renderDevices(); connectionMessage();
   } catch (error) { message(error.message, true); renderDevices(); }
   finally { setBusy(false); }

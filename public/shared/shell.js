@@ -48,7 +48,7 @@ function applyUser(user) {
   document.body.dataset.accountChat = String(Boolean(user?.isAdmin || user?.permissions?.includes('chat')));
   const identity = top.querySelector('.account-identity'), entry = top.querySelector('.account-entry');
   if (user) {
-    const permissions = user.isAdmin ? '관리자' : [user.permissions?.includes('study') && '학습', user.permissions?.includes('chat') && 'AI 대화'].filter(Boolean).join(' · ') || '권한 없음';
+    const permissions = user.isAdmin ? '관리자' : [user.permissions?.includes('study') && '학습', user.permissions?.includes('chat') && 'AI 대화', user.permissions?.includes('play') && '비공개 게임'].filter(Boolean).join(' · ') || '권한 없음';
     identity.textContent = `${user.username} · ${permissions}`; identity.title = `${user.username} · ${permissions}`; entry.hidden = true;
     const keep=top.querySelector('.keep-login');keep.hidden=false;keep.disabled=true;keep.title='이 브라우저에서 30일 동안 로그인 유지';
     fetch('/api/portfolio/session',{credentials:'same-origin',cache:'no-store'}).then(r=>r.ok?r.json():null).then(data=>{keep.dataset.kept=String(Boolean(data?.loginKept));keep.textContent=data?.loginKept?'유지 해제':'로그인 유지';}).catch(()=>{}).finally(()=>{keep.disabled=false;});

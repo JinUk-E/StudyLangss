@@ -75,8 +75,17 @@ test('account creation returns no verifiers and rejects privilege fields, invali
   assert.equal(auth.accounts.current(user, 'study'), true); assert.equal(auth.accounts.current(user, 'chat'), false); assert.equal(auth.accounts.current(user, 'admin'), false);
   const exposed = JSON.stringify([user, auth.accounts.list(), auth.accounts.get(user.id)]);
   for (const forbidden of [USER_PASSWORD, OWNER_PASSWORD, credentials.salt, credentials.hash, 'credentials', 'algorithm']) assert(!exposed.includes(forbidden));
-  for (const change of [{ isAdmin: true }, { id: 'owner' }, { permissions: [] }, { permissions: ['admin'] }, { permissions: ['study', 'study'] }, { password: 'short' }, { username: '../bad' }, { enabled: 'true' }]) await assert.rejects(auth.accounts.create({ username: 'new-user', password: USER_PASSWORD, permissions: ['study'], ...change }), { status: 400 });
+  for (const change of [{ isAdmin: true }, { id: 'owner' }, { permissions: [] }, { permissions: ['admin'] }, { permissions: ['study', 'study'] }, { permissions: ['play', 'play'] }, { permissions: ['study', 'chat', 'play', 'admin'] }, { password: 'short' }, { username: '../bad' }, { enabled: 'true' }]) await assert.rejects(auth.accounts.create({ username: 'new-user', password: USER_PASSWORD, permissions: ['study'], ...change }), { status: 400 });
   await assert.rejects(auth.accounts.create({ username: 'LEARNER', password: USER_PASSWORD, permissions: ['chat'] }), { status: 409 });
+});
+
+test('play permission can stand alone, is stored in a fixed order and is editable', async t => {
+  const { auth } = await fixture(t);
+  const player = await auth.accounts.create({ username: 'player', password: USER_PASSWORD, permissions: ['play'] });
+  assert.deepEqual(player.permissions, ['play']);
+  const all = await auth.accounts.create({ username: 'everything', password: USER_PASSWORD, permissions: ['play', 'chat', 'study'] });
+  assert.deepEqual(all.permissions, ['study', 'chat', 'play']);
+  const changed = await auth.accounts.update(player.id, { permissions: ['chat', 'play'] }); assert.deepEqual(changed.permissions, ['chat', 'play']);
 });
 
 test('cached credentials are revoked live across instances by reset, permission change and suspension', async t => {

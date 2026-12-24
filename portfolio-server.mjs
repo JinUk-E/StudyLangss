@@ -12,7 +12,7 @@ import { servePwaAsset } from './lib/pwa-assets.mjs';
 import { createPushService } from './lib/push-service.mjs';
 import { pushPaths } from './lib/push-paths.mjs';
 import { requireAccess, hasPermission } from './lib/access.mjs';
-import { createPrivatePlay } from './lib/private-play.mjs';
+import { createPrivatePlay, createPrivatePlayList } from './lib/private-play.mjs';
 import { createSiteUpdater } from './lib/site-update.mjs';
 import { createRuntimeHealth } from './lib/runtime-health.mjs';
 import { sendError } from './lib/error-response.mjs';
@@ -31,8 +31,9 @@ try { authenticate = await loadAuth(resolve(process.env.AUTH_FILE || resolve(roo
 catch (error) { console.error(error.message); process.exit(1); }
 const store = createPortfolioStore(resolve(process.env.PORTFOLIO_DATA_DIR || resolve(root, 'data/portfolio')));
 const publicLinks = createPublicRepositoryFilter();
-// Owner-only web builds: every folder under data/private-play/<slug>/ is a game; the folder is the configuration.
-const privatePlay = createPrivatePlay(resolve(process.env.PRIVATE_PLAY_DIR || resolve(root, 'data/private-play')));
+// Web builds for the owner and play-permission accounts: every folder under data/private-play/<slug>/ is a game; the folder is the configuration.
+const privatePlayDir = resolve(process.env.PRIVATE_PLAY_DIR || resolve(root, 'data/private-play'));
+const privatePlay = createPrivatePlay(privatePlayDir), listPrivatePlay = createPrivatePlayList(privatePlayDir);
 // Read-only view of the insight board; the chat server is the only writer.
 const insights = createInsightsReader(resolve(process.env.INSIGHTS_DB || resolve(root, 'data/insights/insights.sqlite')));
 // Public address used in feeds, the sitemap and canonical links (only this server builds them; override with SITE_ORIGIN).
@@ -149,7 +150,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': image.mime }); return res.end(method === 'HEAD' ? undefined : Buffer.from(image.content));
     }
     const play = read && /^\/play\/([a-z0-9-]+)(?:\/(.*))?$/.exec(path);
-    if (play && !webGameForSlug(play[1]) && hasPermission(await authenticate(req, res, { optional: true }), 'admin')) {
+    if (play && !webGameForSlug(play[1]) && hasPermission(await authenticate(req, res, { optional: true }), 'play')) {
       if (play[2] === undefined) { res.writeHead(302, { Location: `/play/${play[1]}/` }); return res.end(); }
       if (await privatePlay(req, res, play[1], play[2])) return;
     }
@@ -176,7 +177,7 @@ const server = createServer(async (req, res) => {
     }
     if (path === '/api/portfolio/resume' && read && store.resume().published) return json(res, 200, { resume: store.resume(), ...await publicData() });
     if (privateRoute && !await authenticate(req, res)) return;
-    const memberRoute = path === '/app' || path.startsWith('/app/') || path === '/api/portfolio/me' || path === '/api/portfolio/login-session' || path.startsWith('/api/portfolio/push/');
+    const memberRoute = path === '/app' || path.startsWith('/app/') || path === '/api/portfolio/me' || path === '/api/portfolio/login-session' || path === '/api/portfolio/private-play' || path.startsWith('/api/portfolio/push/');
     if (privateRoute && !memberRoute && !requireAccess(req, res, 'admin')) return;
     sameOrigin(req);
     if(path==='/api/portfolio/login-session'&&['POST','DELETE'].includes(method)) {
@@ -193,6 +194,7 @@ const server = createServer(async (req, res) => {
       return json(res, 202, await updater.enqueue(req, updateAction[1], input));
     }
     if (path === '/accounts' && read) { res.writeHead(302, { Location: '/accounts/' }); return res.end(); }
+    if (path === '/api/portfolio/private-play' && method === 'GET') { if (!requireAccess(req, res, 'play')) return; return json(res, 200, { games: await listPrivatePlay() }); }
     if (path === '/api/portfolio/me' && method === 'GET') return json(res, 200, { user: req.user });
     if (path === '/api/portfolio/accounts') {
       if (method === 'GET') return json(res, 200, { accounts: authenticate.accounts.list() });

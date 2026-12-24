@@ -20,7 +20,7 @@ async function api(path, options = {}) {
   finally { clearTimeout(timer); }
 }
 function checkbox(name, label, checked = false) { const wrapper = node('label', undefined, 'check'), input = node('input'); input.type = 'checkbox'; input.name = name; input.checked = checked; wrapper.append(input, document.createTextNode(label)); return wrapper; }
-function permissions(form) { return ['study', 'chat'].filter(key => form.elements.namedItem(key).checked); }
+function permissions(form) { return ['study', 'chat', 'play'].filter(key => form.elements.namedItem(key).checked); }
 function passwordInput(label, name) { const wrapper = node('label', label), input = node('input'); input.type = 'password'; input.name = name; input.autocomplete = 'new-password'; input.minLength = 12; input.maxLength = 256; input.required = true; wrapper.append(input); return wrapper; }
 function validatePassword(form) {
   const password = form.elements.namedItem('password').value, confirm = form.elements.namedItem('confirmPassword').value;
@@ -52,12 +52,12 @@ function renderAccount(account) {
   if (account.isAdmin) { card.append(node('p', '모든 기능을 사용할 수 있습니다. 고정 관리자는 이 화면에서 수정하거나 중지할 수 없습니다.', 'help')); return card; }
   const output = node('p'); output.setAttribute('role', 'status'); output.setAttribute('aria-live', 'polite'); output.dataset.accountStatus = '';
   const form = node('form', undefined, 'permission-form'), group = node('div', undefined, 'permission-group'); group.setAttribute('role', 'group'); group.setAttribute('aria-label', `${account.username} 사용 권한`);
-  group.append(node('span', '사용 권한'), checkbox('study', '학습', account.permissions.includes('study')), checkbox('chat', 'AI 대화', account.permissions.includes('chat')));
+  group.append(node('span', '사용 권한'), checkbox('study', '학습', account.permissions.includes('study')), checkbox('chat', 'AI 대화', account.permissions.includes('chat')), checkbox('play', '비공개 게임', account.permissions.includes('play')));
   const save = node('button', '권한 저장'); save.type = 'submit'; form.append(group, save);
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (state.busy) return;
     const value = permissions(form);
-    if (!value.length) return status(output, '학습 또는 AI 대화 권한을 하나 이상 선택하세요.', true);
+    if (!value.length) return status(output, '학습, AI 대화, 비공개 게임 중 권한을 하나 이상 선택하세요.', true);
     setBusy(true); status(output, '권한을 저장하고 있습니다.');
     try { await changeAccount(account, { permissions: value }, '권한을 저장했습니다. 다음 요청부터 적용됩니다.'); }
     catch (error) { status(output, error.message, true); }
@@ -90,7 +90,7 @@ createForm.addEventListener('submit', async event => {
   event.preventDefault(); if (state.busy || !state.authorized) return;
   const output = $('#create-status');
   let password, selected;
-  try { password = validatePassword(createForm); selected = permissions(createForm); if (!selected.length) throw new Error('학습 또는 AI 대화 권한을 하나 이상 선택하세요.'); }
+  try { password = validatePassword(createForm); selected = permissions(createForm); if (!selected.length) throw new Error('학습, AI 대화, 비공개 게임 중 권한을 하나 이상 선택하세요.'); }
   catch (error) { status(output, error.message, true); return; }
   setBusy(true); status(output, '계정을 추가하고 있습니다.');
   try {

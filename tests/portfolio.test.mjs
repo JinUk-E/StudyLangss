@@ -583,3 +583,27 @@ test('private play works for a persistent-login owner, hides itself from other a
   const publicPlay = await call('/play/projectf/', { headers: { Cookie: owner } }, false); assert.equal(publicPlay.status, 200);
   assert.doesNotMatch(publicPlay.headers.get('content-security-policy'), /wasm-unsafe-eval/);
 });
+
+test('a play-only account opens private games and the game list but nothing administrative', async () => {
+  const account = (username, permissions) => ({ username, password: `${username}-only-2026-pass`, permissions });
+  const player = account('play-only-guest', ['play']), learner = account('read-only-guest', ['study']);
+  for (const item of [player, learner]) assert.equal((await call('/api/portfolio/accounts', { method: 'POST', body: JSON.stringify(item) })).status, 201);
+  const basic = item => `Basic ${Buffer.from(`${item.username}:${item.password}`).toString('base64')}`;
+  const issued = await call('/api/portfolio/login-session', { method: 'POST', headers: { Origin: base, Authorization: basic(player) } }, false);
+  assert.equal(issued.status, 200); const cookie = issued.headers.get('set-cookie').split(';')[0];
+  assert.equal((await call('/play/secret-demo/', { headers: { Cookie: cookie } }, false)).status, 200);
+  assert.equal((await call('/play/secret-demo/', { headers: { Authorization: basic(player) } }, false)).status, 200);
+  const missing = await call('/play/not-a-game/', {}, false);
+  for (const headers of [{}, { Authorization: basic(learner) }]) {
+    const hidden = await call('/play/secret-demo/', { headers }, false);
+    assert.equal(hidden.status, 404); assert.equal(await hidden.text(), await missing.clone().text());
+  }
+  for (const path of ['/admin/', '/api/portfolio/accounts', '/accounts/']) assert.equal((await call(path, { headers: { Cookie: cookie } }, false)).status, 403, path);
+  await mkdir(join(directory, 'private-play', '.tmp-upload')); await writeFile(join(directory, 'private-play', 'notes.txt'), 'file');
+  const list = await call('/api/portfolio/private-play', { headers: { Cookie: cookie } }, false);
+  assert.equal(list.status, 200); const { games } = await list.json();
+  assert.ok(games.includes('secret-demo')); for (const hidden of ['escape-demo', '.tmp-upload', 'notes.txt']) assert.ok(!games.includes(hidden), hidden);
+  assert.equal((await call('/api/portfolio/private-play', { headers: { Authorization: basic(learner) } }, false)).status, 403);
+  assert.equal((await call('/api/portfolio/private-play', {}, false)).status, 401);
+  assert.equal((await call('/api/portfolio/private-play')).status, 200);
+});
