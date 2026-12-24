@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../public/pwa/app.js', import.meta.url), 'utf8');
 const settle = async () => { for (let index = 0; index < 8; index++) await new Promise(resolve => setImmediate(resolve)); };
 class Element {
-  textContent = ''; dataset = {}; children = []; value = ''; disabled = false; hidden = false; events = new Map();
+  textContent = ''; dataset = {}; children = []; value = ''; disabled = false; hidden = false; events = new Map(); style = { props: {}, setProperty(name, value) { this.props[name] = value; } };
   addEventListener(name, callback) { this.events.set(name, callback); }
   append(...items) { this.children.push(...items); }
   replaceChildren(...items) { this.children = [...items]; }
@@ -123,6 +123,13 @@ test('modified or non-primary clicks on a game link are left to the browser', as
 test('owner sees a text tag on games that only the owner can open; shared games have none', async () => {
   const b = playBrowser({ ...playUser, isAdmin: true }, { list: { data: { games: ['secret-demo', 'shared-demo'], ownerOnly: ['secret-demo'] } } }); await settle();
   const [first, second] = b.element('#play-list').children;
-  assert.equal(first.children[1].textContent.trim(), '나만 보기'); assert.equal(second.children.length, 1);
-  const p = playBrowser(playUser); await settle(); assert.equal(p.element('#play-list').children[0].children.length, 1);
+  assert.equal(first.children[0].children[2].textContent, '나만 보기'); assert.equal(second.children[0].children.length, 2);
+  const p = playBrowser(playUser); await settle(); assert.equal(p.element('#play-list').children[0].children[0].children.length, 2);
+});
+test('game tile shows initials from the first two hyphen words, a spaced name and a stable hue', async () => {
+  const list = { data: { games: ['secret-demo-run', 'x'] } }, b = playBrowser(playUser, { list }); await settle();
+  const [one, two] = b.element('#play-list').children.map(li => li.children[0]), again = playBrowser(playUser, { list }); await settle();
+  assert.equal(one.children[0].textContent, 'SD'); assert.equal(one.children[1].textContent, 'secret demo run'); assert.equal(two.children[0].textContent, 'X');
+  const hue = one.style.props['--hue']; assert.ok(Number.isInteger(hue) && hue >= 0 && hue < 360); assert.equal(one.children[0]['aria-hidden'], 'true');
+  assert.equal(one.className, 'game-tile'); assert.equal(hue, again.element('#play-list').children[0].children[0].style.props['--hue']);
 });
