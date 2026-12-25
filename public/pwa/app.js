@@ -110,12 +110,12 @@ async function renderGames(user) {
   const card = $('#play-card'); card.hidden = !(user?.isAdmin || user?.permissions?.includes('play'));
   if (card.hidden) return;
   try {
-    const { games, ownerOnly = [] } = await plain('/api/portfolio/private-play'), list = $('#play-list'); list.replaceChildren();
+    const { games, ownerOnly = [], names = {} } = await plain('/api/portfolio/private-play'), list = $('#play-list'); list.replaceChildren();
     message(games.length ? '플레이할 게임을 고르세요.' : '아직 올라온 게임이 없어요.', false, $('#play-state'));
-    for (const slug of games) { const li = document.createElement('li'), link = document.createElement('a'), words = slug.split('-').filter(Boolean), href = `/play/${slug}/`;
+    for (const slug of games) { const li = document.createElement('li'), link = document.createElement('a'), title = Object.hasOwn(names, slug) ? names[slug] : '', words = (title || slug.split('-').filter(Boolean).join(' ')).split(' ').filter(Boolean), href = `/play/${slug}/`;
       const part = (className, text) => { const span = document.createElement('span'); span.className = className; span.textContent = text; link.append(span); return span; };
       link.className = 'game-tile'; link.href = href; link.style.setProperty('--hue', [...slug].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 360, 7));
-      part('game-mark', words.slice(0, 2).map(word => [...word][0]).join('').toUpperCase()).setAttribute('aria-hidden', 'true'); part('game-name', words.join(' ') || slug);
+      part('game-mark', words.slice(0, 2).map(word => [...word][0]).join('').toUpperCase()).setAttribute('aria-hidden', 'true'); part(title ? 'game-name named' : 'game-name', words.join(' ') || slug);
       if (ownerOnly.includes(slug)) part('game-tag', '나만 보기');
       link.addEventListener('click', event => openGame(event, href)); li.append(link); list.append(li); }
   } catch (error) { message(error.message, true, $('#play-state')); }

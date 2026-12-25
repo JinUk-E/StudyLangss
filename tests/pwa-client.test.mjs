@@ -126,6 +126,13 @@ test('owner sees a text tag on games that only the owner can open; shared games 
   assert.equal(first.children[0].children[2].textContent, '나만 보기'); assert.equal(second.children[0].children.length, 2);
   const p = playBrowser(playUser); await settle(); assert.equal(p.element('#play-list').children[0].children[0].children.length, 2);
 });
+test('game tile shows the given name as written, keeps the folder hue, and falls back to the folder name', async () => {
+  const plain = playBrowser(playUser, { list: { data: { games: ['secret-demo', 'constructor', 'x'] } } }), named = playBrowser(playUser, { list: { data: { games: ['secret-demo', 'constructor', 'x'], names: { 'secret-demo': 'my Game name', x: 'Zed' } } } }); await settle();
+  const tile = b => b.element('#play-list').children.map(li => li.children[0]), [one, two, three] = tile(named), [base] = tile(plain);
+  assert.equal(one.children[0].textContent, 'MG'); assert.equal(one.children[1].textContent, 'my Game name'); assert.equal(one.children[1].className, 'game-name named'); assert.equal(one.style.props['--hue'], base.style.props['--hue']);
+  assert.equal(two.children[1].textContent, 'constructor'); assert.equal(two.children[1].className, 'game-name'); assert.equal(three.children[0].textContent, 'Z'); assert.equal(three.children[1].textContent, 'Zed');
+  assert.equal(base.children[1].textContent, 'secret demo'); assert.equal(base.children[0].textContent, 'SD');
+});
 test('game tile shows initials from the first two hyphen words, a spaced name and a stable hue', async () => {
   const list = { data: { games: ['secret-demo-run', 'x'] } }, b = playBrowser(playUser, { list }); await settle();
   const [one, two] = b.element('#play-list').children.map(li => li.children[0]), again = playBrowser(playUser, { list }); await settle();

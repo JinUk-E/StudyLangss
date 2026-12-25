@@ -12,7 +12,7 @@ import { servePwaAsset } from './lib/pwa-assets.mjs';
 import { createPushService } from './lib/push-service.mjs';
 import { pushPaths } from './lib/push-paths.mjs';
 import { requireAccess, hasPermission } from './lib/access.mjs';
-import { createPrivatePlay, createPrivatePlayList, createSharedList } from './lib/private-play.mjs';
+import { createPrivatePlay, createPrivatePlayList, createSharedList, createNameList } from './lib/private-play.mjs';
 import { createSiteUpdater } from './lib/site-update.mjs';
 import { createRuntimeHealth } from './lib/runtime-health.mjs';
 import { sendError } from './lib/error-response.mjs';
@@ -33,10 +33,11 @@ const store = createPortfolioStore(resolve(process.env.PORTFOLIO_DATA_DIR || res
 const publicLinks = createPublicRepositoryFilter();
 // Web builds: every folder under data/private-play/<slug>/ is a game for the owner; play-permission accounts only get those named in shared.txt.
 const privatePlayDir = resolve(process.env.PRIVATE_PLAY_DIR || resolve(root, 'data/private-play'));
-const privatePlay = createPrivatePlay(privatePlayDir), listPrivatePlay = createPrivatePlayList(privatePlayDir), sharedPlay = createSharedList(privatePlayDir);
+const privatePlay = createPrivatePlay(privatePlayDir), listPrivatePlay = createPrivatePlayList(privatePlayDir), sharedPlay = createSharedList(privatePlayDir), playNames = createNameList(privatePlayDir);
 async function privateGames(user) {
-  const all = (await listPrivatePlay()).filter(slug => !webGameForSlug(slug)), shared = await sharedPlay();
-  return hasPermission(user, 'admin') ? { games: all, ownerOnly: all.filter(slug => !shared.has(slug)) } : { games: all.filter(slug => shared.has(slug)) };
+  const all = (await listPrivatePlay()).filter(slug => !webGameForSlug(slug)), shared = await sharedPlay(), owner = hasPermission(user, 'admin');
+  const games = owner ? all : all.filter(slug => shared.has(slug)), names = Object.fromEntries([...await playNames()].filter(([slug]) => games.includes(slug)));   // only names of listed games
+  return owner ? { games, ownerOnly: all.filter(slug => !shared.has(slug)), names } : { games, names };
 }
 // Read-only view of the insight board; the chat server is the only writer.
 const insights = createInsightsReader(resolve(process.env.INSIGHTS_DB || resolve(root, 'data/insights/insights.sqlite')));

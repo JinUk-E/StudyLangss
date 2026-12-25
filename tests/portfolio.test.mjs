@@ -618,6 +618,23 @@ test('a play-only account opens private games and the game list but nothing admi
   assert.equal((await call('/api/portfolio/private-play')).status, 200);
 });
 
+test('names.txt gives listed games a display name without leaking owner-only names', async t => {
+  const plays = join(directory, 'private-play'), shared = join(plays, 'shared.txt'), titles = join(plays, 'names.txt'), password = 'name-guest-only-2026-pass';
+  t.after(() => Promise.all([rm(shared, { force: true }), rm(titles, { force: true })]));
+  assert.equal((await call('/api/portfolio/accounts', { method: 'POST', body: JSON.stringify({ username: 'name-guest', password, permissions: ['play'] }) })).status, 201);
+  const issued = await call('/api/portfolio/login-session', { method: 'POST', headers: { Origin: base, Authorization: `Basic ${Buffer.from(`name-guest:${password}`).toString('base64')}` } }, false);
+  const headers = { Cookie: issued.headers.get('set-cookie').split(';')[0] }, guest = async () => (await call('/api/portfolio/private-play', { headers }, false)).json(), owner = async () => (await call('/api/portfolio/private-play')).json();
+  for (const slug of ['owner-demo', 'shared-demo', 'nameless-demo']) { await mkdir(join(plays, slug), { recursive: true }); await writeFile(join(plays, slug, 'index.html'), 'x'); }
+  await writeFile(shared, 'shared-demo\n');
+  await rm(titles, { force: true });   // no file: no names, the list still works
+  assert.deepEqual((await guest()).names, {}); assert.deepEqual((await guest()).games, ['shared-demo']); assert.deepEqual((await owner()).names, {});
+  await writeFile(titles, '# comment\n\n  shared-demo   My Shared  Game \r\nowner-demo My Secret\nghost-demo Ghost\nnameless-demo\n  # indented\n');
+  assert.deepEqual((await guest()).names, { 'shared-demo': 'My Shared  Game' }); assert.equal('ownerOnly' in await guest(), false);
+  assert.deepEqual((await owner()).names, { 'shared-demo': 'My Shared  Game', 'owner-demo': 'My Secret' });
+  for (const cut of ['\r', '\u2028']) { await writeFile(titles, `shared-demo Shared${cut}owner-demo My Secret`); assert.deepEqual((await guest()).names, { 'shared-demo': 'Shared' }); }   // an odd line break must not glue an owner-only name on
+  assert.equal((await call('/play/names.txt')).status, 404); assert.equal((await call('/play/names.txt', { headers }, false)).status, 404);
+});
+
 test('private games are owner-only unless named in shared.txt, which is read on every request', async t => {
   t.after(() => rm(join(directory, 'private-play', 'shared.txt'), { force: true }));
   const plays = join(directory, 'private-play'), shared = join(plays, 'shared.txt'), password = 'share-guest-only-2026-pass';
