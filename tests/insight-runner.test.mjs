@@ -204,6 +204,17 @@ test('the expand rewrite tells the model the body length without headings', asyn
   assert.ok(upstream.calls.some(c => c.messages[0].content.includes(`지금 본문은 ${expected.toLocaleString('en-US')}자`)));
 });
 
+test('a draft that is long enough only with its headings still gets the expand rewrite', async () => {
+  const short = goodDraft();
+  short.body = short.body.split('\n\n').slice(0, 10).join('\n\n').replace('## 숫자로 본 흐름', '## 숫자로 본 흐름과 그 숫자가 알려 주는 것과 알려 주지 않는 것').replace('## 사람들의 변화', '## 사람들의 변화와 모임에서 오가는 이야기가 조금씩 달라진 까닭');
+  assert.ok(short.body.length >= 1200 && bodyLength(short.body) < 1200);
+  let drafts = 0;
+  const upstream = fakeUpstream({ script: { draft: () => (drafts++ === 0 ? draftText(short) : draftText(goodDraft())) } }), job = queue();
+  await make(upstream).tick();
+  const done = store.getJob(job.id);
+  assert.equal(done.state, 'stored'); assert.equal(drafts, 2); assert.equal(done.lengthExpanded, 1); assert.equal(done.autoFixUsed, 0);
+});
+
 test('the expand rewrite happens once; a still-short result goes to the ordinary automatic fix and the owner keeps both redrafts', async () => {
   const short = goodDraft(); short.body = short.body.split('\n\n').filter(p => !p.startsWith('#')).slice(0, 5).join('\n\n');
   let drafts = 0;
